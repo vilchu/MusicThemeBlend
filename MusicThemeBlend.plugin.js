@@ -1,0 +1,910 @@
+/**
+ * @name MusicThemeBlend
+ * @author Ambralin & kaan (original), adapted for vilchu
+ * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Tints the Settings window and tooltips while preserving the backdrop and buttons.
+ * @version 1.4.0
+ * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
+ */
+
+// Adapted from the supplied MusicTheme 1.6.1. No automatic upstream updates:
+// the upstream version replaces surface colours, including transparent ones.
+const NAME = "MusicThemeBlend";
+const EVENT = "SELF_PRESENCE_STORE_UPDATE";
+const DEFAULT_STRENGTH = 30;
+const MAX_BYTES = 8 * 1024 * 1024;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+// Only artwork hosts used by the supported players. Never load a URL from a
+// song title, a status message, or an arbitrary Discord activity.
+function artwork(activity) {
+    const asset = activity?.assets?.large_image ?? activity?.assets?.largeImage;
+    if (typeof asset !== "string" || !asset) return null;
+    if (activity.name === "Spotify" && /^spotify:[a-z0-9]+$/i.test(asset)) {
+        return "https://i.scdn.co/image/" + asset.slice(8);
+    }
+    let raw = asset;
+    const external = /^mp:external\/[^/]+\/https\/(.+)$/i.exec(asset);
+    if (external) raw = "https://" + external[1];
+    else if (/^mp:attachments\//.test(asset)) raw = "https://media.discordapp.net/" + asset.slice(3);
+    else if (/^\d+$/.test(asset) && /^\d+$/.test(activity.application_id || "")) {
+        raw = "https://cdn.discordapp.com/app-assets/" + activity.application_id + "/" + asset + ".png";
+    }
+    try {
+        const url = new URL(raw);
+        if (url.protocol !== "https:" || url.port || url.username || url.password) return null;
+        const hosts = ["i.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com",
+            "cdn.discordapp.com", "media.discordapp.net", "images-ext-1.discordapp.net",
+            "images-ext-2.discordapp.net", "img.youtube.com"];
+        if (!hosts.includes(url.hostname) && !/(^|\.)(googleusercontent\.com|ytimg\.com|ggpht\.com)$/.test(url.hostname)) return null;
+        return url.href;
+    } catch { return null; }
+}
+
+// Read only structured activity fields. A player can supply a long, signed
+// thumbnail that Discord replaces with an application logo. A video ID
+// lets us request a fixed still image without following the playback URL.
+function activityLinks(a) {
+    return [a.details_url, a.detailsUrl, a.state_url, a.stateUrl, a.url,
+        a.assets?.large_url, a.assets?.largeUrl,
+        ...(Array.isArray(a.metadata?.button_urls) ? a.metadata.button_urls : []),
+        ...(Array.isArray(a.buttons) ? a.buttons.map(b => b?.url) : [])]
+        .filter(link => typeof link === "string");
+}
+
+function videoId(a, image, links) {
+    const valid = id => typeof id === "string" && /^[\w-]{11}$/.test(id);
+    for (const link of links) {
+        try {
+            const u = new URL(link);
+            if (u.username || u.password || u.port) continue;
+            const path = u.pathname.split("/");
+            let id;
+            if (u.protocol === "ytmd:" && u.hostname === "play") id = path[1];
+            if (u.protocol === "https:") {
+                if (/^(?:(?:music|www|m)\.)?youtube\.com$/.test(u.hostname))
+                    id = u.searchParams.get("v") || (["shorts","embed","live"].includes(path[1]) && path[2]);
+                if (u.hostname === "youtu.be") id = path[1];
+            }
+            if (valid(id)) return id;
+        } catch { /* not a playback link */ }
+    }
+    const match = /\/(?:vi|vi_webp|an_webp|sb)\/([\w-]{11})\//.exec(image || "");
+    return match?.[1] || [a.metadata?.video_id, a.metadata?.videoId, a.video_id,
+        a.videoId, a.sync_id, a.syncId].find(valid);
+}
+
+function coverSources(a) {
+    const type = Number(a?.type);
+    if (type === 2 && a?.name === "Spotify") return [artwork(a)].filter(Boolean);
+    if (![0, 2, 3].includes(type)) return null;
+    const links = activityLinks(a);
+    const music = /^youtube\s*music(?: desktop(?: app)?)?$/i.test(a.name || "") ||
+        String(a.application_id ?? a.applicationId) === "1143202598460076053" ||
+        (/^youtube$/i.test(a.name || "") && links.some(s => /^https:\/\/music\.youtube\.com\//i.test(s)));
+    if (!music) return null;
+    const image = artwork(a);
+    const id = videoId(a, image, links);
+    const thumbnail = id && "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+    const logo = image && /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/app-assets\//i.test(image);
+    // Keep normal album artwork first. Skip fixed application logos entirely.
+    return [...new Set([!logo && image, thumbnail].filter(Boolean))];
+}
+
+// Only main Discord surfaces. Avoid generic title, bar and container matches.
+const part = name => ':is([class^="' + name + '_"], [class*=" ' + name + '_"])';
+const base = ':is(.base_pog62O, ' + part("base") + ':has(> ' + part("content") + ' ' + part("sidebarList") + '))';
+const surfaces = [
+    ...["sidebarList", "chatContent", "guilds", "peopleColumn", "nowPlayingColumn",
+        "friendsEmpty", "applicationStore", "shop"].map(part),
+    // A group DM can use a different outer wrapper than a server.
+    part("members"), part("membersWrap") + ":not(:has(" + part("members") + "))",
+    ".bar_3zSH5d", base + " > " + part("bar"),
+    ".title_z_gUBg", part("subtitleContainer") + " " + part("title"),
+    part("subtitleContainer") + ":not(:has(" + part("title") + "))",
+    part("chat") + " > section" + part("container")
+].join(",\n    ");
+
+// Discord versions place the gradient on different elements. Never copy a
+// URL or an arbitrary CSS declaration into our stylesheet. Only accept
+// browser-validated, already-resolved gradient values.
+function gradient(value) {
+    const v = (value || "").trim();
+    if (!/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(v) ||
+        /[;{}\\@]|(?:url|image|image-set|var|attr|paint)\s*\(/i.test(v)) return "";
+    return CSS.supports("background-image", v) ? v : "";
+}
+
+function backdropRules(wash) {
+    const mount = document.getElementById("app-mount");
+    const rules = [];
+    // The style from the previous song is removed before these reads. This
+    // prevents colours from accumulating when tracks or slider values change.
+    const token = [document.documentElement, document.body, mount].filter(Boolean)
+        .map(el => gradient(getComputedStyle(el).getPropertyValue("--custom-theme-background")))
+        .find(Boolean);
+    if (token) {
+        rules.push(":root, body, #app-mount, :root.custom-theme-background { --custom-theme-background: " +
+            wash + ", " + token + " !important; }");
+    }
+
+    // Some releases paint the outer gradient directly, or provide it through
+    // an inline CSS variable. Target the actual image as well as the token.
+    // These rules replace, rather than stack on, the already tinted token.
+    const app = "#app-mount > " + part("app");
+    const candidates = [":root", "body", "#app-mount", app,
+        "#app-mount > " + part("bg"), app + " > " + part("bg"),
+        "#app-mount " + base, "#app-mount " + part("appMount")];
+    let painted = false;
+    let native = token;
+    for (const selector of candidates) {
+        const node = document.querySelector(selector);
+        if (!node) continue;
+        // Include generated backdrop layers, but never create a new pseudo-element.
+        for (const pseudo of ["", "::before", "::after"]) {
+            const style = getComputedStyle(node, pseudo || null);
+            if (pseudo && (style.content === "none" || style.content === "normal")) continue;
+            const original = gradient(style.backgroundImage);
+            if (!original) continue;
+            rules.push(selector + pseudo + " { background-image: " + wash + ", " + original + " !important; }");
+            native ||= original;
+            painted = true;
+        }
+    }
+    if (!painted) {
+        // Solid themes and versions which hide the gradient behind another
+        // wrapper still get a tint across the frame and between panels.
+        rules.push("#app-mount " + base + " { box-shadow: inset 0 0 0 100vmax var(--mt-frame) !important; }");
+    }
+    return {rules, painted, native, hasGradient: Boolean(token || painted)};
+}
+
+// Distinguish Discord's full-screen overlay from the actual settings card.
+// A dialog can either be the window itself or wrap a smaller window.
+const standardSettings = part("standardSidebarView");
+const settingsMarker = ':is(.sublist_cR4ic2, ' + standardSettings + ', ' +
+    part("settingsSidebar") + ', [data-list-id="user-settings"], [data-list-item-id^="user-settings"])';
+const innerSettings = ':is(.modalContentInner__F9ieB, ' + part("modalContentInner") +
+    ':has(' + settingsMarker + '), ' + standardSettings + ')';
+const settingsDialog = '[role="dialog"]:is([aria-label="User Settings" i], [aria-label="Server Settings" i], ' +
+    '[aria-label="Channel Settings" i], [aria-label="Settings" i], :has(' + settingsMarker + ', .modalContentInner__F9ieB))';
+// Use separate selector branches to avoid invalid nested :has() queries.
+const wrapsSettings = ':has(.modalContentInner__F9ieB, ' + part("modalContentInner") + ', ' + standardSettings + ')';
+const settingsWindow = ':is(' + innerSettings + ', ' + settingsDialog + ':not(' + wrapsSettings + '), ' +
+    settingsDialog + ' ' + part("modalContentInner") + ':not([role="dialog"] [role="dialog"] *))';
+const settingsOverlay = settingsDialog + wrapsSettings;
+const settingsHost = ':is(' + ["layer", "root", "modal", "modalContent", "modalRoot", "modalContentWrapper", "focusLock"]
+    .map(part).join(",") + '):has(.modalContentInner__F9ieB, .sublist_cR4ic2, ' +
+    standardSettings + ', [role="dialog"][aria-label="User Settings" i]):not(' + settingsWindow +
+    '):not(' + settingsOverlay + '):not(:has(' + part("chatContent") + '))';
+
+// Keep buttons and their complete subtrees under Discord / the user's theme.
+// Split microphone controls can have a wrapper and a separate chevron button.
+const buttonScope = [
+    "button", '[role="button"]', '[role="switch"]', '[role="checkbox"]', '[role="radio"]',
+    'input[type="button"]', 'input[type="submit"]', 'input[type="reset"]', 'input[type="image"]',
+    ".bd-button", ".bd-button-group", ".buttons_g6VwXp", ".actionButtons_9U6LUN",
+    ...["button", "buttonWrapper", "iconButton", "buttonChevron", "buttonContainer",
+        "audioButtonWithMenu", "winButton", "winButtons", "buttonGroup",
+        "buttonWithMenu", "actionButton", "closeButton"].map(part)
+].join(",");
+const isButton = ":is(" + buttonScope + ")";
+const outsideButtons = ":not(:where(" + isButton + ", " + isButton + " *))";
+const floatingChild = '[role="menu"],[role="tooltip"],[role="listbox"],[role="dialog"],[role="alertdialog"],[popover],.bd-modal-root,' +
+    ["popout", "tooltip", "menu", "picker", "autocomplete"].map(part).join(",");
+const settingsDetail = ["nav", "aside", part("settingsSidebar"), part("sidebarRegion"), part("sidebar"),
+    "input","textarea","select",'[role="textbox"]','[role="searchbox"]',
+    ...["card","searchBar","input","searchBox","searchContainer","field","accountInfo","itemCard"].map(part)].join(",");
+
+function inSettings(el) {
+    const shell = el.closest(settingsWindow);
+    if (!shell) return false;
+    const floating = el.closest(floatingChild);
+    // A menu that opens over Settings keeps its usual solid popout treatment.
+    return !floating || floating === shell || !shell.contains(floating);
+}
+
+function settingsCSS(wash, light) {
+    // All internal panels share the opaque settings canvas. No chat or
+    // wallpaper is visible behind the window, even at minimum tint strength.
+    const canvas = wash + ", " + (light ? "#f5f5f7" : "#131320");
+    const root = ":is(#app-mount, body) " + settingsWindow;
+    const panes = ["contentRegion","contentRegionScroller","contentRegionShownSidebar",
+        "sidebarRegionScroller","settingsContent","settingsPage","settingsScroller",
+        "settingsContainer","contentContainer","pageBody","settingsMain","contentColumn",
+        "customColumn","settingsHeader"].map(part);
+    const nav = [part("sidebarRegion"), part("settingsSidebar"), part("navSidebar"), part("sidebar") + ":has(.sublist_cR4ic2)", 'aside:has(.sublist_cR4ic2)'];
+    const divider = "rgb(0 0 0 / " + (light ? "6%" : "13%") + ")";
+    return [
+        ":is(#app-mount, body) " + settingsHost + outsideButtons + " { background: transparent !important; }",
+        // Only dim the area outside the card. Do not blur it or recolour
+        // the scrim. Native backdrop layers remain in place.
+        ":is(#app-mount, body) " + settingsOverlay + outsideButtons + " { background: rgb(0 0 0 / 42%) !important; backdrop-filter: none !important; }",
+        root + outsideButtons + ", .mt-blend-settings { background: " + canvas + " !important; }",
+        root + " :is(" + panes.join(", ") + ")" + outsideButtons + ",",
+        root + " > :is(" + ["content","layout","main","wrapper","panel"].map(part).join(", ") + ")" + outsideButtons + ",",
+        root + " " + part("sidebarRegion") + " " + part("sidebar") + outsideButtons + " { background: transparent !important; }",
+        root + " :is(" + nav.join(", ") + ")" + outsideButtons + ",",
+        root + " > :is(nav, aside, " + part("sidebar") + ", " + part("nav") + ")" + outsideButtons + ",",
+        root + " " + part("sidebarRegionScroller") + ":not(" + part("sidebarRegion") + " *)" + outsideButtons + " {",
+        "  background: " + divider + " !important;",
+        "}",
+        root + " " + part("sidebarRegion") + " :is(" + part("settingsSidebar") + ", " + part("sidebarRegionScroller") + ")" + outsideButtons + " { background: transparent !important; }"
+    ].join("\n");
+}
+
+// Discord and third-party themes use several kinds of tooltip pointers.
+// Match only the arrow, never icons inside the tooltip content.
+const tipBox = ':is(' + part("tooltip") + ',[role="tooltip"])';
+const tipShape = ':is(' + ["tooltipPointer","tooltipArrow","tooltipCaret"].map(part).join(",") +
+    ',[data-popper-arrow],[data-floating-ui-arrow])';
+const otherShape = ':is(' + ["arrow","caret","pointer"].map(part).join(",") + ')';
+const tipPointer = ':is(' + tipShape + ', ' + tipBox + ' ' + otherShape + ', ' +
+    tipBox + ' + ' + otherShape + ', ' + otherShape + ':has(+ ' + tipBox + '))';
+const tipSvg = ':is(svg' + tipPointer + ', ' + tipPointer + ' svg, ' + tipBox + ' > svg[data-mtb-tip-svg])';
+
+function tooltipCSS(colour, light, strength) {
+    // Opaque joint: an arrow cannot sample the blurred area under the bubble.
+    // Use one colour for both so the seam stays invisible on gradients.
+    const fill = "color-mix(in srgb, " + colour(0, light ? 71 : 35, 100) +
+        " " + strength + "%, " + (light ? "#f5f5f7" : "#131320") + ")";
+    const scope = ":is(#app-mount, body) ";
+    const svg = scope + tipSvg + outsideButtons;
+    const rules = [
+        ":root { --mt-tip-fill: " + fill + "; }",
+        scope + tipBox + outsideButtons + " { background:var(--mt-tip-fill) !important; }",
+        scope + tipPointer + outsideButtons + ", " + svg + " { color:var(--mt-tip-fill) !important; }",
+        svg + ":not([fill=none]), " + svg + " :is(path,polygon,rect,use):not([fill=none]) { fill:var(--mt-tip-fill) !important; }",
+        svg + " [stroke]:not([stroke=none]) { stroke:var(--mt-tip-fill) !important; }"
+    ];
+    for (const [attr, pseudo] of [[PAINT,""], [BEFORE,"::before"], [AFTER,"::after"]]) {
+        for (const side of ["top","right","bottom","left","fill"]) {
+            const tag = "[" + attr + '~="arrow-' + side + '"]';
+            const property = side === "fill" ? "background" : "border-" + side + "-color";
+            rules.push(scope + tag + tag + outsideButtons + pseudo + " { " + property + ":var(--mt-tip-fill) !important; }");
+        }
+    }
+    return rules.join("\n");
+}
+
+// Inspect the visible edge rather than guessing from the placement. Discord
+// can rotate the element and some themes draw the triangle on ::after.
+function measureArrow(el, bubble, paints) {
+    const visible = value => value && value !== "transparent" && value !== "rgba(0, 0, 0, 0)";
+    for (const [attr, pseudo] of [[PAINT,""], [BEFORE,"::before"], [AFTER,"::after"]]) {
+        if (bubble && !pseudo) continue;
+        const css = getComputedStyle(el, pseudo || null);
+        if (pseudo && (css.content === "none" || css.content === "normal")) continue;
+        const edges = ["top","right","bottom","left"].filter(side =>
+            parseFloat(css.getPropertyValue("border-" + side + "-width")) > 0 &&
+            visible(css.getPropertyValue("border-" + side + "-color")));
+        const parts = edges.length === 1 ? ["arrow-" + edges[0]] : [];
+        if (visible(css.backgroundColor) || css.maskImage !== "none" || css.clipPath !== "none" ||
+            css.backgroundImage.startsWith("linear-gradient(")) parts.push("arrow-fill");
+        if (parts.length) paints.push([el, attr, parts.join(" ")]);
+    }
+}
+
+// Some tooltips use an unnamed, absolutely positioned SVG next to the text.
+// Only inspect direct children. A glyph in the content is not a pointer.
+function markTipSvg(box) {
+    for (const node of box.querySelectorAll(":scope > svg")) {
+        const style = getComputedStyle(node);
+        const isArrow = style.position === "absolute" && parseFloat(style.width) <= 28 &&
+            parseFloat(style.height) <= 28 && !node.matches('[role="img"], [aria-label], ' + part("icon"));
+        node.toggleAttribute("data-mtb-tip-svg", isArrow);
+    }
+}
+
+// Colour the actual painted layers, including portals outside #app-mount.
+// Class names change regularly, so only use them for exclusions and hints.
+// A transparent container needs no tint: the surface below already has one.
+const PAINT = "data-mtb-coat";
+const BEFORE = "data-mtb-before";
+const AFTER = "data-mtb-after";
+const MARKED = [PAINT, BEFORE, AFTER].map(a => "[" + a + "]").join(",");
+const MEDIA = [
+    "img", "picture", "video", "canvas", "svg", "iframe", "embed", "object", "audio",
+    "script", "style", "link", "source", "noscript", "template",
+    "[data-mtb-skip]", "input[type=color]", "[role=img]", "[role=switch]", "[role=checkbox]",
+    "[role=radio]", "[role=slider]", "[role=progressbar]", "[role=meter]",
+    ".mt-blend-settings", ".mt-blend-swatch",
+    ...["avatar", "avatarWrapper", "icon", "emoji", "badge", "status", "banner",
+        "backdrop", "scrim", "colorPickerSwatch", "colorSwatch", "swatch",
+        "imageWrapper", "video", "artwork", "slider", "switch", "switchIndicator",
+        "checkbox", "radioIndicator", "progressBar", "focusRing"].map(part)
+].join(",");
+const EXISTING = "#app-mount, #app-mount :is(" +
+    [surfaces, base, part("bg"), part("appMount"), settingsWindow, settingsHost, settingsOverlay].join(",") + ")";
+const POPUP = [
+    '[role="dialog"]','[role="alertdialog"]','[role="listbox"]','[role="menu"]',
+    '[role="tooltip"]','[popover]', '[data-popout-root]', '.bd-modal-root',
+    ...["popout","popoutContainer","menu","tooltip","tooltipContent","modal",
+        "root","container","layer","panel","card","autocomplete","picker",
+        "userProfileOuter","userProfileInner","userPopoutOuter","userPopoutInner",
+        "messagesPopoutWrap","settings","sidebar","header","contentRegion",
+        "contentRegionScroller","sidebarRegionScroller","modalContentInner"].map(part)
+].join(",");
+
+function surfaceRules(wash, colour, light, strength) {
+    // Background images are behind the content, so labels, icons, avatars
+    // and text retain their colours. Lower-opacity fills need less tint.
+    const soft = colour(0, light ? 74 : 34, strength * 0.48);
+    const faint = colour(0, light ? 74 : 34, strength * 0.20);
+    const rules = [
+        ":root { --mt-opaque-tint: " + colour(0, light ? 74 : 34, strength) + "; --mt-paint-full: " + wash + "; --mt-paint-soft: linear-gradient(" + soft + "," + soft +
+        "); --mt-paint-faint: linear-gradient(" + faint + "," + faint + "); }"
+    ];
+    for (const [attribute, pseudo] of [[PAINT, ""], [BEFORE, "::before"], [AFTER, "::after"]]) {
+        rules.push(':is(#app-mount, body) [' + attribute + '="glass"]' + outsideButtons + pseudo +
+            " { background: transparent !important; }");
+        rules.push(':is(#app-mount, body) [' + attribute + '="gradient"]' + outsideButtons + pseudo +
+            " { box-shadow: inset 0 0 0 100vmax var(--mt-opaque-tint) !important; }");
+        for (const level of ["full", "soft", "faint"]) {
+            const tag = '[' + attribute + '="' + level + '"]';
+            rules.push(":is(#app-mount, body) " + tag + tag + outsideButtons + pseudo +
+                " { background-image: var(--mt-paint-" + level + ") !important; }");
+        }
+    }
+    return rules.join("\n");
+}
+
+// Computed colours are normally rgb()/rgba(). Resolve other colour spaces
+// such as color-mix(in srgb, ...) using an isolated one-pixel canvas.
+function sampleColour(value, context) {
+    const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(value);
+    if (m) return [+m[1], +m[2], +m[3], Number(m[4] ?? 1)];
+    if (!context || !CSS.supports("color", value)) return [0,0,0,0];
+    context.clearRect(0,0,1,1);
+    context.fillStyle = value;
+    context.fillRect(0,0,1,1);
+    const [r,g,b,a] = context.getImageData(0,0,1,1).data;
+    return [r,g,b,a/255];
+}
+
+class SurfacePainter {
+    roots = new Set();
+    changed = new Set();
+    colours = new Map();
+    frame = null;
+    fallback = null;
+    observer = null;
+
+    start() {
+        if (this.observer || !document.body) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 1;
+        this.context = canvas.getContext("2d", {willReadFrequently:true});
+        this.observer = new MutationObserver(records => {
+            for (const m of records) {
+                if (m.type === "childList") {
+                    if (m.target instanceof HTMLElement && m.target.matches(tipBox)) this.changed.add(m.target);
+                    for (const node of m.addedNodes) {
+                        if (!(node instanceof HTMLElement)) continue;
+                        this.roots.add(node);
+                        if (node.matches(tipBox)) {
+                            for (const adjacent of [node.previousElementSibling, node.nextElementSibling])
+                                if (adjacent instanceof HTMLElement && adjacent.matches(otherShape)) this.changed.add(adjacent);
+                        }
+                    }
+                } else if (m.target instanceof HTMLElement) {
+                    if (m.attributeName === "role" || m.attributeName === "type" || m.target === document.body || m.target.id === "app-mount") this.roots.add(m.target);
+                    else this.changed.add(m.target);
+                }
+            }
+            if (this.roots.size || this.changed.size) this.schedule();
+        });
+        this.observer.observe(document.body, {
+            subtree:true, childList:true, attributes:true,
+            attributeFilter:["class","style","open","aria-expanded","data-state","role","type"]
+        });
+        this.refresh();
+    }
+
+    refresh() {
+        if (!this.observer) return;
+        this.roots.add(document.body);
+        this.flush();
+    }
+
+    schedule() {
+        if (this.frame !== null) return;
+        const paint = () => {
+            if (this.frame === null) return;
+            cancelAnimationFrame(this.frame);
+            clearTimeout(this.fallback);
+            this.frame = this.fallback = null;
+            this.flush();
+        };
+        this.frame = requestAnimationFrame(paint);
+        // A throttled desktop window may not get a frame for a long time.
+        // Bound the queue of pending nodes until painting resumes.
+        this.fallback = setTimeout(paint, 80);
+    }
+
+    level(style) {
+        if (style.display === "none" || style.maskImage !== "none" || style.backgroundClip === "text") return "";
+        if (style.backgroundImage !== "none") {
+            // An existing image is never replaced. On gradient-only panels
+            // use an inset layer if it will not displace a theme shadow.
+            return style.boxShadow === "none" && gradient(style.backgroundImage) ? "gradient" : "";
+        }
+        const value = style.backgroundColor;
+        if (!value || value === "rgba(0, 0, 0, 0)" || value === "transparent") return "";
+        if (this.colours.has(value)) return this.colours.get(value);
+        const [r,g,b,a] = sampleColour(value, this.context);
+        const top = Math.max(r,g,b);
+        const spread = top - Math.min(r,g,b);
+        // Keep saturated accents, status dots, destructive actions and warnings.
+        let result = "";
+        if (a >= 0.045 && spread <= Math.max(28, top * 0.34)) {
+            result = a >= 0.70 ? "full" : a >= 0.24 ? "soft" : "faint";
+        }
+        if (this.colours.size > 512) this.colours.clear();
+        this.colours.set(value, result);
+        return result;
+    }
+
+    flush() {
+        const batch = this.changed;
+        this.changed = new Set();
+        for (const root of this.roots) {
+            if (!root.isConnected) continue;
+            // Do not walk a freshly mounted subtree twice.
+            let parent = root.parentElement;
+            while (parent && !this.roots.has(parent)) parent = parent.parentElement;
+            if (parent) continue;
+            batch.add(root);
+            for (const node of root.querySelectorAll("*")) {
+                if (node instanceof HTMLElement) batch.add(node);
+            }
+        }
+        this.roots.clear();
+        // Clear our own backgrounds before measuring. Group writes/reads so
+        // every visited element sees the underlying theme, never last song's tint.
+        for (const el of batch) {
+            if (!el.hasAttribute(PAINT) && !el.hasAttribute(BEFORE) && !el.hasAttribute(AFTER)) continue;
+            for (const name of [PAINT, BEFORE, AFTER]) el.removeAttribute(name);
+        }
+        const paints = [];
+        for (const el of batch) {
+            if (!el.isConnected || el === document.body || el.matches(MEDIA) ||
+                el.matches(EXISTING) || el.closest(buttonScope + ",[data-mtb-skip]")) continue;
+            const bubble = el.matches(tipBox);
+            if (bubble || el.matches(tipPointer)) {
+                if (bubble) markTipSvg(el);
+                measureArrow(el, bubble, paints);
+                continue;
+            }
+            const style = getComputedStyle(el);
+            const level = this.level(style);
+            // Let the solid canvas show through the layout wrappers.
+            // Cards and form fields keep their own surface treatment.
+            const glass = (level === "full" || level === "gradient" || level === "soft") &&
+                inSettings(el) && !el.matches(settingsDetail);
+            if (level) paints.push([el, PAINT, glass ? "glass" : level]);
+            if (el.matches(POPUP)) {
+                for (const [attr, pseudo] of [[BEFORE, "::before"], [AFTER, "::after"]]) {
+                    const ps = getComputedStyle(el, pseudo);
+                    if (ps.content !== '""' && ps.content !== "''") continue;
+                    if (ps.position !== "absolute" && ps.position !== "fixed") continue;
+                    const layer = this.level(ps);
+                    if (layer) paints.push([el, attr,
+                        layer !== "faint" && inSettings(el) && !el.matches(settingsDetail) ? "glass" : layer]);
+                }
+            }
+        }
+        for (const [el, attr, level] of paints) el.setAttribute(attr, level);
+    }
+
+    stop() {
+        if (!this.observer) return;
+        this.observer.disconnect();
+        this.observer = null;
+        if (this.frame !== null) cancelAnimationFrame(this.frame);
+        clearTimeout(this.fallback);
+        this.frame = this.fallback = null;
+        this.roots.clear();
+        this.changed.clear();
+        this.colours.clear();
+        this.context = null;
+        for (const svg of document.querySelectorAll("[data-mtb-tip-svg]")) svg.removeAttribute("data-mtb-tip-svg");
+        for (const el of document.querySelectorAll(MARKED)) {
+            for (const name of [PAINT, BEFORE, AFTER]) el.removeAttribute(name);
+        }
+    }
+}
+
+module.exports = class MusicThemeBlend {
+    painter = new SurfacePainter();
+    running = false;
+    generation = 0;
+    strength = DEFAULT_STRENGTH;
+    status = "Waiting for a Spotify or YouTube Music listening activity.";
+
+    start() {
+        if (this.running) return;
+        this.running = true;
+        const saved = BdApi.Data.load(NAME, "strength");
+        this.strength = Number.isFinite(saved) ? clamp(saved, 0, 60) : DEFAULT_STRENGTH;
+        this.themeObserver = new MutationObserver(changes => {
+            if (!this.running || !(this.preview || this.cover)) return;
+            const themeKey = cls => (cls || "").split(/\s+/).filter(c => /^(?:theme-|custom-theme|system-theme)/.test(c)).sort().join(" ");
+            const changed = changes.some(m => m.attributeName === "style" ||
+                themeKey(m.oldValue) !== themeKey(m.target.className));
+            if (!changed) return;
+            clearTimeout(this.themeTimer);
+            this.themeTimer = setTimeout(() => { this.render(); this.painter.refresh(); }, 80);
+        });
+        for (const node of [document.documentElement, document.body, document.getElementById("app-mount")]) {
+            if (node) this.themeObserver.observe(node, {attributeFilter: ["class", "style"], attributeOldValue: true});
+        }
+        const W = BdApi.Webpack;
+        this.store = W.getStore?.("SelfPresenceStore");
+        const dispatcher = W.getByKeys?.("_dispatch", "subscribe", "unsubscribe", {searchExports: true})
+            || W.getByKeys?.("_dispatch", {searchExports: true});
+        if (dispatcher?.subscribe && dispatcher?.unsubscribe) {
+            this.dispatcher = dispatcher;
+            dispatcher.subscribe(EVENT, this.onPresence);
+        } else if (this.store?.addChangeListener && this.store?.removeChangeListener) {
+            this.store.addChangeListener(this.readPresence);
+            this.storeListener = true;
+        } else {
+            this.setStatus("Discord's presence feed is unavailable. The preview still works.");
+            return;
+        }
+        this.readPresence();
+    }
+
+    stop() {
+        this.running = false;
+        this.painter.stop();
+        this.themeObserver?.disconnect();
+        this.themeObserver = null;
+        clearTimeout(this.themeTimer);
+        this.generation++;
+        this.controller?.abort();
+        this.controller = null;
+        clearTimeout(this.previewTimer);
+        this.previewTimer = null;
+        this.preview = null;
+        this.cover = null;
+        this.current = null;
+        this.retryAfter = 0;
+        this.statusNode = null;
+        this.previewButton = null;
+        this.swatch = null;
+        BdApi.DOM.removeStyle(NAME);
+        this.dispatcher?.unsubscribe(EVENT, this.onPresence);
+        if (this.storeListener) this.store?.removeChangeListener(this.readPresence);
+        this.storeListener = false;
+        this.dispatcher = this.store = null;
+    }
+
+    readPresence = () => {
+        if (!this.running) return;
+        try {
+            const activities = this.store?.getActivities?.();
+            if (Array.isArray(activities)) this.onPresence({activities});
+        } catch {
+            this.setStatus("Waiting for Discord's next listening update.");
+        }
+    };
+
+    onPresence = (event) => {
+        if (!this.running || !Array.isArray(event?.activities)) return;
+        let sources = [], found = false;
+        for (const activity of event.activities) {
+            const urls = coverSources(activity);
+            if (urls === null) continue;
+            found = true;
+            if (urls.length) sources = urls;
+        }
+        if (!sources.length) {
+            this.generation++;
+            this.controller?.abort();
+            this.controller = null;
+            this.current = this.cover = null;
+            this.retryAfter = 0;
+            this.setStatus(found ? "Player detected, but Discord supplied no usable cover or video link."
+                : "Waiting for Spotify or YouTube Music.");
+            this.render();
+            return;
+        }
+        const key = JSON.stringify(sources);
+        if (key === this.current && (this.controller || this.cover || Date.now() < this.retryAfter)) return;
+        this.loadCover(sources, key);
+    };
+
+    async loadCover(sources, key) {
+        const id = ++this.generation;
+        this.controller?.abort();
+        this.current = key;
+        this.cover = null;
+        this.setStatus("Reading the artwork colour…");
+        for (const url of sources) {
+            const controller = this.controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), sources.length > 1 ? 6000 : 12000);
+            let bitmap;
+            try {
+                const options = {signal: controller.signal, credentials: "omit", redirect: "error"};
+                const response = BdApi.Net?.fetch ? await BdApi.Net.fetch(url, options) : await fetch(url, options);
+                if (!this.running || id !== this.generation) return;
+                if (!response.ok) throw new Error("Artwork request failed");
+                const type = response.headers.get("content-type")?.split(";")[0].trim();
+                if (!/^image\/(png|jpe?g|webp|gif|avif)$/i.test(type || "")) throw new Error("Unsupported artwork");
+                if (Number(response.headers.get("content-length")) > MAX_BYTES) throw new Error("Artwork too large");
+                const bytes = await response.arrayBuffer();
+                if (!bytes.byteLength || bytes.byteLength > MAX_BYTES) throw new Error("Invalid artwork size");
+                if (!this.running || id !== this.generation) return;
+                bitmap = await createImageBitmap(new Blob([bytes], {type}));
+                if (!this.running || id !== this.generation) return;
+                if (controller.signal.aborted) throw new Error("Timed out");
+                this.cover = this.vibrantColor(bitmap);
+                this.retryAfter = 0;
+                this.setStatus(url.startsWith("https://i.ytimg.com/vi/") ?
+                    "Using the video thumbnail colour." : "Using the current cover colour.");
+                break;
+            } catch {
+                if (!this.running || id !== this.generation) return;
+                this.cover = null;
+            } finally {
+                clearTimeout(timer);
+                bitmap?.close();
+                if (id === this.generation) this.controller = null;
+            }
+        }
+        if (!this.running || id !== this.generation) return;
+        if (!this.cover) {
+            this.retryAfter = Date.now() + 30000;
+            this.setStatus("Couldn't read the artwork. Discord's own colours are active.");
+        }
+        this.render();
+    }
+
+    render() {
+        if (!this.running) return;
+        const rgb = this.preview || this.cover;
+        if (this.swatch) this.swatch.style.backgroundColor = rgb ? "rgb(" + rgb.join(",") + ")" : "transparent";
+        if (!rgb || !this.strength) {
+            this.painter.stop();
+            BdApi.DOM.removeStyle(NAME);
+            return;
+        }
+        const [h,s,l] = this.rgbToHsl(...rgb);
+        const hue = Math.round(h);
+        const sat = Math.round(Math.min(82, s));
+        const tone = Math.round(clamp(l * 0.65, 24, 39));
+        const light = document.documentElement.classList.contains("theme-light") ||
+            Boolean(document.querySelector("body.theme-light, #app-mount.theme-light"));
+        const alpha = this.strength;
+        const colour = (hueOffset, level, opacity) =>
+            "hsl(" + (hue + hueOffset + 360) % 360 + " " + sat + "% " + level + "% / " + opacity + "%)";
+        const frame = colour(0, light ? 74 : tone, alpha);
+        const wash = "linear-gradient(155deg, " + colour(-12, light ? 79 : tone + 6, alpha) + ", " +
+            colour(12, light ? 70 : tone - 5, alpha) + ")";
+        BdApi.DOM.removeStyle(NAME);
+        const backdrop = backdropRules(wash);
+        // Keep a smaller local tint on panels which have their own fills.
+        // On regular opaque themes the local fill still carries the full colour.
+        const panelAlpha = backdrop.hasGradient ? Math.round(alpha * 0.48 * 100) / 100 : alpha;
+        const tint = colour(0, light ? 73 : tone, panelAlpha);
+        BdApi.DOM.addStyle(NAME, [
+            "#app-mount { --mt-blend-tint: " + tint + "; --mt-frame: " + frame + "; }",
+            ...backdrop.rules,
+            surfaceRules(wash, colour, light, alpha),
+            settingsCSS(wash, light),
+            tooltipCSS(colour, light, alpha),
+            "#app-mount :is(" + surfaces + ")" + outsideButtons + " {",
+            "  box-shadow: inset 0 0 0 100vmax var(--mt-blend-tint) !important;",
+            "}"
+        ].join("\n"));
+        this.painter.start();
+    }
+
+    setStatus(text) {
+        this.status = text;
+        if (this.statusNode) this.statusNode.textContent = this.preview ? "Preview active for 20 seconds, including Settings." : text;
+    }
+
+    endPreview() {
+        clearTimeout(this.previewTimer);
+        this.previewTimer = null;
+        this.preview = null;
+        if (this.previewButton) this.previewButton.textContent = "Preview for 20 seconds";
+        this.setStatus(this.status);
+        this.render();
+    }
+
+    getSettingsPanel() {
+        const panel = document.createElement("div");
+        panel.className = "mt-blend-settings";
+        panel.style.cssText = "border-radius:10px;display:grid;gap:12px;padding:12px;color:var(--text-default,inherit)";
+        const label = document.createElement("label");
+        const value = document.createElement("span");
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = "0";
+        slider.max = "60";
+        slider.step = "1";
+        slider.value = String(this.strength);
+        slider.style.cssText = "width:100%;margin-top:8px";
+        label.append("Album colour strength ", value, slider);
+        value.textContent = this.strength + "%";
+        slider.oninput = () => {
+            this.strength = Number(slider.value);
+            value.textContent = this.strength + "%";
+            this.render();
+        };
+        slider.onchange = () => BdApi.Data.save(NAME, "strength", this.strength);
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;align-items:center;gap:10px";
+        this.swatch = document.createElement("span");
+        this.swatch.className = "mt-blend-swatch";
+        this.swatch.style.cssText = "width:22px;height:22px;flex:none;border:1px solid currentColor;border-radius:50%";
+        this.statusNode = document.createElement("span");
+        row.append(this.swatch, this.statusNode);
+        const button = this.previewButton = document.createElement("button");
+        button.style.cssText = "padding:9px 16px;border-radius:8px;background:var(--brand-500,#5865f2);color:white;cursor:pointer;justify-self:start";
+        button.textContent = this.preview ? "End preview" : "Preview for 20 seconds";
+        button.disabled = !this.running;
+        button.onclick = () => {
+            if (this.preview) return this.endPreview();
+            this.preview = [26, 201, 168];
+            button.textContent = "End preview";
+            this.setStatus(this.status);
+            this.render();
+            this.previewTimer = setTimeout(() => this.endPreview(), 20000);
+        };
+        panel.append(label, row, button);
+        this.setStatus(this.status);
+        this.render();
+        return panel;
+    }
+
+    // Colour clustering adapted from the supplied MusicTheme plugin.
+    vibrantColor(img, k = 4, maxIterations = 10, sampleSize = 5000) {
+        const canvas = document.createElement("canvas");
+
+        const scale = Math.min(1, Math.sqrt(sampleSize / (img.width * img.height)));
+        canvas.width = Math.max(1, Math.floor(img.width * scale));
+        canvas.height = Math.max(1, Math.floor(img.height * scale));
+
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+
+        const pixels = [];
+        const skippedPixels = [];
+
+        for (let i = 0; i < data.length; i += 4) {
+            const a = data[i + 3];
+            if (a < 125) continue;
+
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+
+            const [, s, l] = this.rgbToHsl(r, g, b);
+
+            const lowSaturation = s < 25;
+            const badLightness = l < 15 || l > 85;
+
+            if (lowSaturation || badLightness) {
+                skippedPixels.push([r, g, b]);
+                continue;
+            }
+
+            pixels.push([r, g, b]);
+        }
+
+        if (!pixels.length && skippedPixels.length) {
+            pixels.push(...skippedPixels);
+        }
+
+        if (!pixels.length) {
+            throw new Error("No usable pixels");
+        }
+
+        const centroids = [];
+        for (let i = 0; i < k; i++) {
+            centroids.push(pixels[Math.floor((i + 0.5) * pixels.length / k)].slice());
+        }
+
+        const assignments = new Array(pixels.length);
+
+        for (let iter = 0; iter < maxIterations; iter++) {
+
+            for (let i = 0; i < pixels.length; i++) {
+
+                let best = 0;
+                let minDist = Infinity;
+
+                for (let j = 0; j < k; j++) {
+                    const dr = pixels[i][0] - centroids[j][0];
+                    const dg = pixels[i][1] - centroids[j][1];
+                    const db = pixels[i][2] - centroids[j][2];
+
+                    const dist = dr*dr + dg*dg + db*db;
+
+                    if (dist < minDist) {
+                        minDist = dist;
+                        best = j;
+                    }
+                }
+
+                assignments[i] = best;
+            }
+
+            const sums = Array.from({ length: k }, () => [0,0,0,0]);
+
+            for (let i = 0; i < pixels.length; i++) {
+                const c = assignments[i];
+                sums[c][0] += pixels[i][0];
+                sums[c][1] += pixels[i][1];
+                sums[c][2] += pixels[i][2];
+                sums[c][3]++;
+            }
+
+            for (let j = 0; j < k; j++) {
+                if (!sums[j][3]) continue;
+                centroids[j][0] = sums[j][0] / sums[j][3];
+                centroids[j][1] = sums[j][1] / sums[j][3];
+                centroids[j][2] = sums[j][2] / sums[j][3];
+            }
+        }
+
+        const clusterStats = Array.from({ length: k }, () => ({
+            count: 0,
+            score: 0
+        }));
+
+        for (let i = 0; i < pixels.length; i++) {
+            const c = assignments[i];
+            const [, s, l] = this.rgbToHsl(...pixels[i]);
+
+            clusterStats[c].count++;
+            clusterStats[c].score += s * 0.7 + l * 0.3;
+        }
+
+        let bestCluster = 0;
+        let bestValue = -Infinity;
+
+        for (let j = 0; j < k; j++) {
+            if (!clusterStats[j].count) continue;
+
+            const weighted =
+                (clusterStats[j].score / clusterStats[j].count) *
+                Math.log(clusterStats[j].count);
+
+            if (weighted > bestValue) {
+                bestValue = weighted;
+                bestCluster = j;
+            }
+        }
+
+        const [r, g, b] = centroids[bestCluster].map(v => Math.round(v));
+        return [r, g, b];
+    }
+
+    rgbToHsl(r, g, b) {
+        r /= 255; g /= 255; b /= 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        let h, s, l = (max + min) / 2;
+
+        if (max === min) {
+            h = s = 0;
+        } else {
+            const d = max - min;
+            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+            switch(max) {
+                case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+                case g: h = (b - r) / d + 2; break;
+                case b: h = (r - g) / d + 4; break;
+            }
+            h /= 6;
+        }
+        return [h * 360, s * 100, l * 100];
+    }
+
+};
