@@ -1,8 +1,8 @@
 /**
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
- * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. CSS-only colouring by default, with optional detailed popout and full colour matching.
- * @version 1.5.1
+ * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Lightweight CSS colouring with adjustable strength.
+ * @version 1.5.7
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -93,17 +93,6 @@ function coverSources(a) {
 
 // Only main Discord surfaces. Avoid generic title, bar and container matches.
 const part = name => ':is([class^="' + name + '_"], [class*=" ' + name + '_"])';
-const base = ':is(.base_pog62O, ' + part("base") + ':has(> ' + part("content") + ' ' + part("sidebarList") + '))';
-const surfaces = [
-    ...["sidebarList", "chatContent", "guilds", "peopleColumn", "nowPlayingColumn",
-        "friendsEmpty", "applicationStore", "shop"].map(part),
-    // A group DM can use a different outer wrapper than a server.
-    part("members"), part("membersWrap") + ":not(:has(" + part("members") + "))",
-    ".bar_3zSH5d", base + " > " + part("bar"),
-    ".title_z_gUBg", part("subtitleContainer") + " " + part("title"),
-    part("subtitleContainer") + ":not(:has(" + part("title") + "))",
-    part("chat") + " > section" + part("container")
-].join(",\n    ");
 
 // Discord versions place the gradient on different elements. Never copy a
 // URL or an arbitrary CSS declaration into our stylesheet. Only accept
@@ -115,7 +104,7 @@ function gradient(value) {
     return CSS.supports("background-image", v) ? v : "";
 }
 
-function backdropRules(wash, lean = false) {
+function backdropRules(wash) {
     const mount = document.getElementById("app-mount");
     const rules = [];
     // The style from the previous song is removed before these reads. This
@@ -131,13 +120,13 @@ function backdropRules(wash, lean = false) {
     // Some releases paint the outer gradient directly, or provide it through
     // an inline CSS variable. Target the actual image as well as the token.
     // These rules replace, rather than stack on, the already tinted token.
-    const baseSelector = lean ? ".base_pog62O" : base;
+    const baseSelector = ".base_pog62O";
     const app = "#app-mount > " + part("app");
     const candidates = [":root", "body", "#app-mount", app,
         "#app-mount > " + part("bg"), app + " > " + part("bg"),
         "#app-mount " + baseSelector, "#app-mount " + part("appMount")];
     let painted = false;
-    let native = token;
+    let headerBase;
     for (const selector of candidates) {
         const node = document.querySelector(selector);
         if (!node) continue;
@@ -148,214 +137,29 @@ function backdropRules(wash, lean = false) {
             const original = gradient(style.backgroundImage);
             if (!original) continue;
             rules.push(selector + pseudo + " { background-image: " + wash + ", " + original + " !important; }");
-            native ||= original;
+            // Reuse the already validated frame gradient on the floating header.
+            // A directly painted app background takes precedence over the root.
+            if (!headerBase || selector.endsWith(part('bg')) || selector.endsWith(baseSelector)) {
+                headerBase = wash + ", " + original;
+            }
             painted = true;
         }
     }
     if (!painted) {
         // Solid themes and versions which hide the gradient behind another
         // wrapper still get a tint across the frame and between panels.
-        rules.push("#app-mount " + baseSelector + (lean ?
-            " { background-image:linear-gradient(var(--mt-frame),var(--mt-frame))!important; }" :
-            " { box-shadow: inset 0 0 0 100vmax var(--mt-frame) !important; }"));
+        rules.push("#app-mount " + baseSelector +
+            " { background-image:linear-gradient(var(--mt-frame),var(--mt-frame))!important; }");
     }
-    return {rules, painted, native, hasGradient: Boolean(token || painted)};
+    if (!headerBase) {
+        const solid = "var(--background-base-lowest, var(--mt-tip-fill))";
+        const surface = token ? "var(--background-gradient-app-frame," + wash + "," + token + ")"
+            : "linear-gradient(" + solid + "," + solid + ")";
+        headerBase = "linear-gradient(var(--mt-frame),var(--mt-frame))," + surface;
+    }
+    rules.push("#app-mount { --mt-header-backdrop:" + headerBase + "; }");
+    return {rules, hasGradient: Boolean(token || painted)};
 }
-
-// Distinguish Discord's full-screen overlay from the actual settings card.
-// A dialog can either be the window itself or wrap a smaller window.
-const standardSettings = part("standardSidebarView");
-const settingsMarker = ':is(.sublist_cR4ic2, ' + standardSettings + ', ' +
-    part("settingsSidebar") + ', [data-list-id="user-settings"], [data-list-item-id^="user-settings"])';
-const innerSettings = ':is(.modalContentInner__F9ieB, ' + part("modalContentInner") +
-    ':has(' + settingsMarker + '), ' + standardSettings + ')';
-const settingsDialog = '[role="dialog"]:is([aria-label="User Settings" i], [aria-label="Server Settings" i], ' +
-    '[aria-label="Channel Settings" i], [aria-label="Settings" i], :has(' + settingsMarker + ', .modalContentInner__F9ieB))';
-// Use separate selector branches to avoid invalid nested :has() queries.
-const wrapsSettings = ':has(.modalContentInner__F9ieB, ' + part("modalContentInner") + ', ' + standardSettings + ')';
-const settingsWindow = ':is(' + innerSettings + ', ' + settingsDialog + ':not(' + wrapsSettings + '), ' +
-    settingsDialog + ' ' + part("modalContentInner") + ':not([role="dialog"] [role="dialog"] *))';
-const settingsOverlay = settingsDialog + wrapsSettings;
-const settingsHost = ':is(' + ["layer", "root", "modal", "modalContent", "modalRoot", "modalContentWrapper", "focusLock"]
-    .map(part).join(",") + '):has(.modalContentInner__F9ieB, .sublist_cR4ic2, ' +
-    standardSettings + ', [role="dialog"][aria-label="User Settings" i]):not(' + settingsWindow +
-    '):not(' + settingsOverlay + '):not(:has(' + part("chatContent") + '))';
-
-// Keep buttons and their complete subtrees under Discord / the user's theme.
-// Split microphone controls can have a wrapper and a separate chevron button.
-const buttonScope = [
-    "button", '[role="button"]', '[role="switch"]', '[role="checkbox"]', '[role="radio"]',
-    'input[type="button"]', 'input[type="submit"]', 'input[type="reset"]', 'input[type="image"]',
-    ".bd-button", ".bd-button-group", ".buttons_g6VwXp", ".actionButtons_9U6LUN",
-    ...["button", "buttonWrapper", "iconButton", "buttonChevron", "buttonContainer",
-        "audioButtonWithMenu", "winButton", "winButtons", "buttonGroup",
-        "buttonWithMenu", "actionButton", "closeButton"].map(part)
-].join(",");
-const isButton = ":is(" + buttonScope + ")";
-const outsideButtons = ":not(:where(" + isButton + ", " + isButton + " *))";
-const floatingChild = '[role="menu"],[role="tooltip"],[role="listbox"],[role="dialog"],[role="alertdialog"],[popover],.bd-modal-root,' +
-    ["popout", "tooltip", "menu", "picker", "autocomplete"].map(part).join(",");
-const settingsDetail = ["nav", "aside", part("settingsSidebar"), part("sidebarRegion"), part("sidebar"),
-    "input","textarea","select",'[role="textbox"]','[role="searchbox"]',
-    ...["card","searchBar","input","searchBox","searchContainer","field","accountInfo","itemCard"].map(part)].join(",");
-
-// Discord can render a mutuals panel as a button, or put its fill on
-// a wrapper inside one. Keep the general button exclusion for actions.
-const profileScope = [
-    ".user-profile-popout", ".user-profile-modal", ".user-profile-sidebar",
-    ".user-profile-default", ".user-profile-popout-container", ".user-profile",
-    ...["userProfileOuter","userProfileInner","userProfileModal","userPopoutOuter",
-        "userPopoutInner","userProfileSidebar","profileBody","userProfile","profilePanel",
-        "profilePopout","profileCard","userProfilePopout","userPopout"].map(part)
-].join(",");
-const customProfile = [".user-profile-themed", ".user-profile-custom",
-    part("userProfileOuterThemed"), part("userProfileInnerThemed"), part("profileThemed")].join(",");
-const mutualHint = '[class*="mutual" i],[data-list-item-id*="mutual" i],[aria-label*="mutual" i]';
-const cardHint = ["section","sectionContainer","profileSection","profileCard","card","row",
-    "connectedAccount","gameCollection","userBadges","badgesContainer"].map(part).join(",");
-const profileCandidate = [mutualHint, cardHint, "button", '[role="button"]',
-    '[role="button"] > div', "button > div", part("container"), part("wrapper"),
-    part("clickable"), part("sectionItem"), part("listItem"), part("panel")].join(",");
-
-// An @handle is often a tiny copy button. Match its own background, never
-// the whole row containing the display name, pronouns or server tag.
-const handleHint = ["username","userName","userTagUsername","usernameText","usernameChip",
-    "usernameWrapper","usernameContainer","handle","userHandle","userTag"].map(part).join(",");
-const handleExclude = ['[role="heading"]',"h1","h2","h3","[contenteditable=true]",
-    ...["displayName","nickname","globalName","pronouns","clanTag","guildTag","guildBadge",
-        "primaryGuild","badge","role","bio","userBio","description","messageContent",
-        "markup","activity","statusBubble","customStatus","mutualFriends","mutualGuilds"].map(part)
-].join(",");
-
-function profileHandle(el, context, style) {
-    if (el.childElementCount > 3 || !el.matches("span,div,button,a,bdi,strong,small") ||
-        el.closest(handleExclude)) return false;
-    const label = el.textContent.replace(/[\u200B-\u200F\u2066-\u2069\uFEFF]/g, "").trim();
-    if (!/^@?[\w.]{1,32}$/.test(label)) return false;
-    // Some themes draw the @ as a generated prefix rather than a text node.
-    if (!label.startsWith("@") && !el.matches(handleHint) && !el.querySelector(handleHint) &&
-        !el.parentElement?.matches(handleHint)) return false;
-    if (el.querySelector(handleExclude + ',button,[role="button"],input,textarea')) return false;
-    if (style.display === "none" || style.backgroundImage !== "none" || style.maskImage !== "none" ||
-        style.backgroundClip === "text") return false;
-    const [r,g,b,a] = sampleColour(style.backgroundColor, context);
-    return a >= 0.60 && Math.max(r,g,b) - Math.min(r,g,b) <= 40;
-}
-
-function profilePanel(el, context, style) {
-    if (!el.matches(profileCandidate)) return false;
-    if (style.backgroundImage !== "none" || style.maskImage !== "none" ||
-        style.display === "none" || style.backgroundColor === "rgba(0, 0, 0, 0)") return false;
-    // Replace solid neutral fills only. Leave art, accents, chips and
-    // existing translucent panels alone.
-    const [r,g,b,a] = sampleColour(style.backgroundColor, context);
-    if (a < 0.65 || Math.max(r,g,b) - Math.min(r,g,b) > 40) return false;
-    const control = el.closest('button,[role="button"]');
-    const row = control || el;
-    if (el.offsetWidth < 128 || el.offsetHeight < 30 || el.offsetHeight > 180) return false;
-    if (row.querySelector("input,textarea,button,[role=button]")) return false;
-    if (row.matches(mutualHint) || el.matches(mutualHint) || row.querySelector(mutualHint)) return true;
-    // Some releases give both cards generic class names. Check only a
-    // short UI label inside the profile, never chat messages.
-    const label = Array.from(row.childNodes, node => node.textContent).join(" ");
-    if (/^\s*(?:\d+\s*)?mutual\s+(?:friends?|servers?|guilds?)\b/i.test(label)) return true;
-    if (control && (control.matches("button") || !row.matches(cardHint))) return false;
-    return el.matches(cardHint) && parseFloat(style.borderTopLeftRadius) >= 4;
-}
-
-function profileRules(light) {
-    // Let the tinted profile show through, like the existing translucent
-    // cards. Keep a distinct hover fill without colouring the icons.
-    const tint = "var(--mt-profile-tint)";
-    const overlay = "linear-gradient(" + tint + ", " + tint + "), ";
-    const prefix = ':is(#app-mount,body) [data-mtb-coat="profile"][data-mtb-coat]';
-    const ink = light ? "0 0 0" : "255 255 255";
-    const handle = ':is(#app-mount,body) [data-mtb-coat="handle"][data-mtb-coat]';
-    return [handle + " { background: " + overlay + "rgb(" + ink + " / 12%) !important; }",
-        handle + ":is(:hover,:focus-visible) { background: " + overlay + "rgb(" + ink + " / 17%) !important; }",
-        prefix + " { background: " + overlay + "rgb(" + ink + " / 8%) !important; }",
-        prefix + ":is(:hover,:focus-visible) { background: " + overlay + "rgb(" + ink + " / 13%) !important; }"
-    ].join("\n");
-}
-
-// Remove the scroll-edge shading in Settings navigation. CSS covers
-// effects that only appear after the first scroll, without a scroll handler.
-function sidebarEdgeRules(root) {
-    const nav = root + " :is(nav, aside, " + [
-        "settingsSidebar","sidebarRegion","sidebarRegionScroller","navSidebar",
-        "sidebar","sidebarContainer","sidebarScroller","settingsNav","navigation","sublist"
-    ].map(part).join(",") + ', [data-list-id="user-settings"])';
-    const edge = ':is([class*="shadow" i], [class*="gradient" i], [class*="fade" i], ' +
-        '[class*="scrollEdge" i], [class*="scrollOverlay" i])';
-    const scroll = ":is(" + ["scroller","scrollerBase","scrollContainer","scrollerWrap",
-        "sidebarScroller","listScroller","scrollable","sidebarHeader","searchBar","searchContainer",
-        "searchBarContainer","searchWrapper","stickyHeader","header"].map(part).join(",") + ")";
-    const underNav = nav + " :is(" + scroll + ", " + edge + ", :has(.sublist_cR4ic2))";
-    // The Settings search bar and list may share an unnamed wrapper.
-    const wrap = root + " :is(div,section):has(.sublist_cR4ic2):not(" + settingsWindow + ")";
-    const decoration = " { background-image: none !important; box-shadow: none !important; mask-image: none !important; }";
-    const clear = " { background: transparent !important; box-shadow: none !important; filter: none !important; mask-image: none !important; }";
-    const search = wrap + " > :is(div,header):has(input):not(:has(.sublist_cR4ic2))";
-    const base = ":is(" + nav + ", " + underNav + ", " + wrap + ", " + search + ")" + outsideButtons;
-    return [
-        base + decoration,
-        base + "::before, " + base + "::after" + clear,
-        nav + " " + edge + ":empty" + outsideButtons + ",",
-        wrap + " > " + edge + ":empty" + outsideButtons + ",",
-        search + " > " + edge + ":empty" + outsideButtons + ",",
-        nav + " :is(" + edge + ", " + scroll + ") > div:empty:not([class*='divider' i])" + outsideButtons + clear
-    ].join("\n");
-}
-
-function inSettings(el, shells) {
-    const shell = nearest(el, settingsWindow, shells);
-    if (!shell) return false;
-    const floating = el.closest(floatingChild);
-    // A menu that opens over Settings keeps its usual solid popout treatment.
-    return !floating || floating === shell || !shell.contains(floating);
-}
-
-function settingsCSS(wash, light) {
-    // All internal panels share the opaque settings canvas. No chat or
-    // wallpaper is visible behind the window, even at minimum tint strength.
-    const canvas = wash + ", " + (light ? "#f5f5f7" : "#131320");
-    const root = ":is(#app-mount, body) " + settingsWindow;
-    const panes = ["contentRegion","contentRegionScroller","contentRegionShownSidebar",
-        "sidebarRegionScroller","settingsContent","settingsPage","settingsScroller",
-        "settingsContainer","contentContainer","pageBody","settingsMain","contentColumn",
-        "customColumn","settingsHeader"].map(part);
-    const nav = [part("sidebarRegion"), part("settingsSidebar"), part("navSidebar"), part("sidebar") + ":has(.sublist_cR4ic2)", 'aside:has(.sublist_cR4ic2)'];
-    const divider = "rgb(0 0 0 / " + (light ? "6%" : "13%") + ")";
-    return [
-        sidebarEdgeRules(root),
-        ":is(#app-mount, body) " + settingsHost + outsideButtons + " { background: transparent !important; }",
-        // Only dim the area outside the card. Do not blur it or recolour
-        // the scrim. Native backdrop layers remain in place.
-        ":is(#app-mount, body) " + settingsOverlay + outsideButtons + " { background: rgb(0 0 0 / 42%) !important; backdrop-filter: none !important; }",
-        root + outsideButtons + ", .mt-blend-settings { background: " + canvas + " !important; }",
-        root + " :is(" + panes.join(", ") + ")" + outsideButtons + ",",
-        root + " > :is(" + ["content","layout","main","wrapper","panel"].map(part).join(", ") + ")" + outsideButtons + ",",
-        root + " " + part("sidebarRegion") + " " + part("sidebar") + outsideButtons + " { background: transparent !important; }",
-        root + " :is(" + nav.join(", ") + ")" + outsideButtons + ",",
-        root + " > :is(nav, aside, " + part("sidebar") + ", " + part("nav") + ")" + outsideButtons + ",",
-        root + " " + part("sidebarRegionScroller") + ":not(" + part("sidebarRegion") + " *)" + outsideButtons + " {",
-        "  background: " + divider + " !important;",
-        "}",
-        root + " " + part("sidebarRegion") + " :is(" + part("settingsSidebar") + ", " + part("sidebarRegionScroller") + ")" + outsideButtons + " { background: transparent !important; }"
-    ].join("\n");
-}
-
-// Discord and third-party themes use several kinds of tooltip pointers.
-// Match only the arrow, never icons inside the tooltip content.
-const tipBox = ':is(' + part("tooltip") + ',[role="tooltip"])';
-const tipShape = ':is(' + ["tooltipPointer","tooltipArrow","tooltipCaret"].map(part).join(",") +
-    ',[data-popper-arrow],[data-floating-ui-arrow])';
-const otherShape = ':is(' + ["arrow","caret","pointer"].map(part).join(",") + ')';
-const tipPointer = ':is(' + tipShape + ', ' + tipBox + ' ' + otherShape + ', ' +
-    tipBox + ' + ' + otherShape + ', ' + otherShape + ':has(+ ' + tipBox + '))';
-const arrowShape = tipShape + "," + otherShape;
-const profileRoots = profileScope + "," + customProfile;
-const tipSvg = ':is(svg' + tipPointer + ', ' + tipPointer + ' svg, ' + tipBox + ' > svg[data-mtb-tip-svg])';
 
 function tooltipFill(colour, light, strength) {
     // Opaque joint: an arrow cannot sample the blurred area under the bubble.
@@ -364,419 +168,22 @@ function tooltipFill(colour, light, strength) {
         " " + strength + "%, " + (light ? "#f5f5f7" : "#131320") + ")";
 }
 
-function tooltipCSS() {
-    const scope = ":is(#app-mount, body) ";
-    const svg = scope + tipSvg + outsideButtons;
-    const rules = [
-        scope + tipBox + outsideButtons + " { background:var(--mt-tip-fill) !important; }",
-        scope + tipPointer + outsideButtons + ", " + svg + " { color:var(--mt-tip-fill) !important; }",
-        svg + ":not([fill=none]), " + svg + " :is(path,polygon,rect,use):not([fill=none]) { fill:var(--mt-tip-fill) !important; }",
-        svg + " [stroke]:not([stroke=none]) { stroke:var(--mt-tip-fill) !important; }"
-    ];
-    for (const [attr, pseudo] of [[PAINT,""], [BEFORE,"::before"], [AFTER,"::after"]]) {
-        for (const side of ["top","right","bottom","left","fill"]) {
-            const tag = "[" + attr + '~="arrow-' + side + '"]';
-            const property = side === "fill" ? "background" : "border-" + side + "-color";
-            rules.push(scope + tag + tag + outsideButtons + pseudo + " { " + property + ":var(--mt-tip-fill) !important; }");
-        }
-    }
-    return rules.join("\n");
-}
-
-// Inspect the visible edge rather than guessing from the placement. Discord
-// can rotate the element and some themes draw the triangle on ::after.
-function measureArrow(el, bubble, paints) {
-    const visible = value => value && value !== "transparent" && value !== "rgba(0, 0, 0, 0)";
-    for (const [attr, pseudo] of [[PAINT,""], [BEFORE,"::before"], [AFTER,"::after"]]) {
-        if (bubble && !pseudo) continue;
-        const css = getComputedStyle(el, pseudo || null);
-        if (pseudo && (css.content === "none" || css.content === "normal")) continue;
-        const edges = ["top","right","bottom","left"].filter(side =>
-            parseFloat(css.getPropertyValue("border-" + side + "-width")) > 0 &&
-            visible(css.getPropertyValue("border-" + side + "-color")));
-        const parts = edges.length === 1 ? ["arrow-" + edges[0]] : [];
-        if (visible(css.backgroundColor) || css.maskImage !== "none" || css.clipPath !== "none" ||
-            css.backgroundImage.startsWith("linear-gradient(")) parts.push("arrow-fill");
-        if (parts.length) paints.push([el, attr, parts.join(" ")]);
-    }
-}
-
-// Some tooltips use an unnamed, absolutely positioned SVG next to the text.
-// Only inspect direct children. A glyph in the content is not a pointer.
-function markTipSvg(box, marks) {
-    for (const node of box.querySelectorAll(":scope > svg")) {
-        const style = getComputedStyle(node);
-        const isArrow = style.position === "absolute" && parseFloat(style.width) <= 28 &&
-            parseFloat(style.height) <= 28 && !node.matches('[role="img"], [aria-label], ' + part("icon"));
-        marks.push([node, isArrow]);
-    }
-}
-
-// Colour the actual painted layers, including portals outside #app-mount.
-// Class names change regularly, so only use them for exclusions and hints.
-// A transparent container needs no tint: the surface below already has one.
-const PAINT = "data-mtb-coat";
-const BEFORE = "data-mtb-before";
-const AFTER = "data-mtb-after";
-const MARKED = [PAINT, BEFORE, AFTER].map(a => "[" + a + "]").join(",");
-const MEDIA = [
-    "img", "picture", "video", "canvas", "svg", "iframe", "embed", "object", "audio",
-    "script", "style", "link", "source", "noscript", "template",
-    "[data-mtb-skip]", "input[type=color]", "[role=img]", "[role=switch]", "[role=checkbox]",
-    "[role=radio]", "[role=slider]", "[role=progressbar]", "[role=meter]",
-    ".mt-blend-settings", ".mt-blend-swatch",
-    ...["avatar", "avatarWrapper", "icon", "emoji", "badge", "status", "banner",
-        "backdrop", "scrim", "colorPickerSwatch", "colorSwatch", "swatch",
-        "imageWrapper", "video", "artwork", "slider", "switch", "switchIndicator",
-        "checkbox", "radioIndicator", "progressBar", "focusRing"].map(part)
-].join(",");
-const EXISTING = "#app-mount, #app-mount :is(" +
-    [surfaces, base, part("bg"), part("appMount"), settingsWindow, settingsHost, settingsOverlay].join(",") + ")";
-const POPUP = [
-    '[role="dialog"]','[role="alertdialog"]','[role="listbox"]','[role="menu"]',
-    '[role="tooltip"]','[popover]', '[data-popout-root]', '.bd-modal-root',
-    ...["popout","popoutContainer","menu","tooltip","tooltipContent","modal",
-        "root","container","layer","panel","card","autocomplete","picker",
-        "userProfileOuter","userProfileInner","userPopoutOuter","userPopoutInner",
-        "messagesPopoutWrap","settings","sidebar","header","contentRegion",
-        "contentRegionScroller","sidebarRegionScroller","modalContentInner"].map(part)
-].join(",");
-
 function paletteCSS(wash, colour, light, strength) {
     // Background images are behind the content, so labels, icons, avatars
     // and text retain their colours. Lower-opacity fills need less tint.
     const soft = colour(0, light ? 74 : 34, strength * 0.48);
-    const faint = colour(0, light ? 74 : 34, strength * 0.20);
     return [
         ":root {",
-        "  --mt-opaque-tint: " + colour(0, light ? 74 : 34, strength) + ";",
         "  --mt-paint-full: " + wash + ";",
         "  --mt-paint-soft: linear-gradient(" + soft + "," + soft + ");",
-        "  --mt-paint-faint: linear-gradient(" + faint + "," + faint + ");",
         "  --mt-profile-tint: " + colour(0, light ? 58 : 66, strength * 0.20) + ";",
         "  --mt-tip-fill: " + tooltipFill(colour, light, strength) + ";",
         "}"
     ].join("\n");
 }
 
-function surfaceRules() {
-    const rules = [];
-    for (const [attribute, pseudo] of [[PAINT, ""], [BEFORE, "::before"], [AFTER, "::after"]]) {
-        rules.push(':is(#app-mount, body) [' + attribute + '="glass"]' + outsideButtons + pseudo +
-            " { background: transparent !important; }");
-        rules.push(':is(#app-mount, body) [' + attribute + '="gradient"]' + outsideButtons + pseudo +
-            " { box-shadow: inset 0 0 0 100vmax var(--mt-opaque-tint) !important; }");
-        for (const level of ["full", "soft", "faint"]) {
-            const tag = '[' + attribute + '="' + level + '"]';
-            rules.push(":is(#app-mount, body) " + tag + tag + outsideButtons + pseudo +
-                " { background-image: var(--mt-paint-" + level + ") !important; }");
-        }
-    }
-    return rules.join("\n");
-}
-
-// Computed colours are normally rgb()/rgba(). Resolve other colour spaces
-// such as color-mix(in srgb, ...) using an isolated one-pixel canvas.
-function sampleColour(value, context) {
-    const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(value);
-    if (m) return [+m[1], +m[2], +m[3], Number(m[4] ?? 1)];
-    if (!context || !CSS.supports("color", value)) return [0,0,0,0];
-    context.clearRect(0,0,1,1);
-    context.fillStyle = value;
-    context.fillRect(0,0,1,1);
-    const [r,g,b,a] = context.getImageData(0,0,1,1).data;
-    return [r,g,b,a/255];
-}
-
-// Discord repeats the same handful of classes on hundreds of rows. These
-// selectors depend only on an element's own tag, class and attributes.
-// Cache their answers for plain elements, never backgrounds, ancestry,
-// stateful selectors or an element with role/other relevant attributes.
-const IS_MEDIA = 1, IS_POPUP = 2, IS_ARROW = 4, IS_BUTTON = 8, IS_PROFILE = 16;
-// Only these rightmost class prefixes or a dialog can match EXISTING.
-// Keep structural :has() checks live for all potential layout nodes.
-const layoutClass = /(?:^| )(?:base|bg|appMount|sidebarList|chatContent|guilds|peopleColumn|nowPlayingColumn|friendsEmpty|applicationStore|shop|members|membersWrap|bar|title|subtitleContainer|container|standardSidebarView|modalContentInner|layer|root|modal|modalContent|modalRoot|modalContentWrapper|focusLock)_/;
-function existingSurface(el) {
-    if (el.id === "app-mount") return true;
-    if (typeof el.className === "string" && !layoutClass.test(el.className) &&
-        el.getAttribute("role") !== "dialog") return false;
-    return el.matches(EXISTING);
-}
-
-function localFlags(el, cache) {
-    // All non-class attributes used by MEDIA, POPUP, arrowShape, buttonScope
-    // and profileScope bypass the cache, including type on inputs.
-    const simple = el.localName && el.localName !== "input" && !el.hasAttribute("role") &&
-        !el.hasAttribute("data-mtb-skip") && !el.hasAttribute("popover") &&
-        !el.hasAttribute("data-popout-root") && !el.hasAttribute("data-popper-arrow") &&
-        !el.hasAttribute("data-floating-ui-arrow");
-    const key = simple && (el.localName + " " + el.className);
-    if (key) {
-        const known = cache.get(key);
-        if (known !== undefined) return known;
-    }
-    let bits = 0;
-    if (el.matches(MEDIA)) bits = IS_MEDIA;
-    else {
-        if (el.matches(POPUP)) bits |= IS_POPUP;
-        if (el.matches(arrowShape)) bits |= IS_ARROW;
-        if (el.matches(buttonScope)) bits |= IS_BUTTON;
-        if (el.matches(profileScope)) bits |= IS_PROFILE;
-    }
-    if (key && cache.size < 768 && key.length <= 384) cache.set(key, bits);
-    return bits;
-}
-
-// Preserve the native closest() lookup at batch boundaries. Descendants
-// inherit the parent's result unless their own classes change the answer.
-function inside(el, selector, cache, matchesSelf) {
-    const parent = el.parentElement;
-    const known = parent && cache.get(parent);
-    const yes = matchesSelf || (typeof known === "boolean" ? known : !!el.closest(selector));
-    cache.set(el, yes);
-    if (!matchesSelf && parent && known === undefined) cache.set(parent, yes);
-    return yes;
-}
-
-// Cache ancestry only for this batch. Reparenting, theme changes and
-// newly mounted portals cannot leave stale matches in the next frame.
-function nearest(el, selector, cache) {
-    if (cache.has(el)) return cache.get(el);
-    const parent = el.parentElement;
-    let match;
-    if (parent && cache.has(parent)) {
-        match = el.matches(selector) ? el : cache.get(parent);
-    } else {
-        match = el.closest(selector);
-        if (parent && match !== el) cache.set(parent, match);
-    }
-    cache.set(el, match);
-    return match;
-}
-
-class SurfacePainter {
-    roots = new Set();
-    changed = new Set();
-    colours = new Map();
-    classes = new Map();
-    frame = null;
-    fallback = null;
-    observer = null;
-
-    start(layers = null) {
-        if (this.observer || !document.body) return;
-        this.layers = layers;
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = 1;
-        this.context = canvas.getContext("2d", {willReadFrequently:true});
-        this.observer = new MutationObserver(records => {
-            const parents = new Set();
-            for (const m of records) {
-                if (m.type === "childList") {
-                    if (m.target instanceof HTMLElement) parents.add(m.target);
-                    for (const node of m.addedNodes) {
-                        if (!(node instanceof HTMLElement)) continue;
-                        this.roots.add(node);
-                        if (node.matches(tipBox)) {
-                            for (const adjacent of [node.previousElementSibling, node.nextElementSibling])
-                                if (adjacent instanceof HTMLElement && adjacent.matches(otherShape)) this.changed.add(adjacent);
-                        }
-                    }
-                } else if (m.target instanceof HTMLElement) {
-                    // Root theme changes are already batched by themeObserver.
-                    if (m.target === document.body || m.target === this.mount) continue;
-                    if (m.attributeName === "role" || m.attributeName === "type" ||
-                        m.target.id === "app-mount" ||
-                        (m.attributeName === "class" && m.target.matches(profileRoots)))
-                        this.roots.add(m.target);
-                    else this.changed.add(m.target);
-                }
-            }
-            // React can append many children to a single list in one commit.
-            for (const parent of parents) {
-                if (!parent.isConnected) continue;
-                if (parent.matches(tipBox)) this.changed.add(parent);
-                if (parent.closest(profileScope)) {
-                    this.changed.add(parent);
-                    if (parent.parentElement) this.changed.add(parent.parentElement);
-                }
-            }
-            if (this.roots.size || this.changed.size) this.schedule();
-        });
-        for (const root of this.layers || [document.body]) this.observer.observe(root, {
-            subtree:true, childList:true, attributes:true,
-            attributeFilter:["class","style","open","aria-expanded","data-state","role","type"]
-        });
-        this.refresh();
-    }
-
-    refresh() {
-        if (!this.observer) return;
-        for (const root of this.layers || [document.body]) this.roots.add(root);
-        this.flush();
-    }
-
-    schedule() {
-        if (this.frame !== null) return;
-        const paint = () => {
-            if (this.frame === null) return;
-            cancelAnimationFrame(this.frame);
-            clearTimeout(this.fallback);
-            this.frame = this.fallback = null;
-            this.flush();
-        };
-        this.frame = requestAnimationFrame(paint);
-        // A throttled desktop window may not get a frame for a long time.
-        // Bound the queue of pending nodes until painting resumes.
-        this.fallback = setTimeout(paint, 80);
-    }
-
-    level(style) {
-        if (style.display === "none" || style.maskImage !== "none" || style.backgroundClip === "text") return "";
-        if (style.backgroundImage !== "none") {
-            // An existing image is never replaced. On gradient-only panels
-            // use an inset layer if it will not displace a theme shadow.
-            return style.boxShadow === "none" && gradient(style.backgroundImage) ? "gradient" : "";
-        }
-        const value = style.backgroundColor;
-        if (!value || value === "rgba(0, 0, 0, 0)" || value === "transparent") return "";
-        if (this.colours.has(value)) return this.colours.get(value);
-        const [r,g,b,a] = sampleColour(value, this.context);
-        const top = Math.max(r,g,b);
-        const spread = top - Math.min(r,g,b);
-        // Keep saturated accents, status dots, destructive actions and warnings.
-        let result = "";
-        if (a >= 0.045 && spread <= Math.max(28, top * 0.34)) {
-            result = a >= 0.70 ? "full" : a >= 0.24 ? "soft" : "faint";
-        }
-        if (this.colours.size > 512) this.colours.clear();
-        this.colours.set(value, result);
-        return result;
-    }
-
-    flush() {
-        const batch = this.changed;
-        this.changed = new Set();
-        for (const root of this.roots) {
-            if (!root.isConnected) continue;
-            // Do not walk a freshly mounted subtree twice.
-            let parent = root.parentElement;
-            while (parent && !this.roots.has(parent)) parent = parent.parentElement;
-            if (parent) continue;
-            batch.add(root);
-            if (root.childElementCount === 0) continue;
-            for (const node of root.querySelectorAll("*")) {
-                if (node instanceof HTMLElement) batch.add(node);
-            }
-        }
-        this.roots.clear();
-        // Clear our own backgrounds before measuring. Group writes/reads so
-        // every visited element sees the underlying theme, never last song's tint.
-        for (const el of batch) {
-            if (el.hasAttribute(PAINT)) el.removeAttribute(PAINT);
-            if (el.hasAttribute(BEFORE)) el.removeAttribute(BEFORE);
-            if (el.hasAttribute(AFTER)) el.removeAttribute(AFTER);
-        }
-        const paints = [], svgMarks = [];
-        const profiles = new Map(), buttons = new Map(), shells = new Map(), skipped = new Map();
-        for (const el of batch) {
-            if (!el.isConnected || el === document.body) continue;
-            const flags = localFlags(el, this.classes);
-            if (flags & IS_MEDIA) continue;
-            const button = inside(el, buttonScope, buttons, !!(flags & IS_BUTTON));
-            const profile = inside(el, profileScope, profiles, !!(flags & IS_PROFILE));
-            if (button && (!profile || el.closest(customProfile))) continue;
-            const popup = !!(flags & IS_POPUP);
-            const bubble = popup && el.matches(tipBox);
-            const arrow = !!(flags & IS_ARROW) && el.matches(tipPointer);
-            const style = getComputedStyle(el);
-            // Most labels and positioning wrappers are transparent. Check
-            // this first, before asking for mask, clip or Settings ancestry.
-            const bg = style.backgroundColor;
-            const hasColour = bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent";
-            const plain = style.backgroundImage === "none";
-            if (!popup && !arrow && !hasColour && plain) continue;
-            const level = this.level(style);
-            if (!popup && !arrow && !level && !(plain && profile && hasColour)) continue;
-            if (existingSurface(el) || nearest(el, "[data-mtb-skip]", skipped)) continue;
-            if (plain && hasColour && profile && !el.closest(customProfile)) {
-                if (profileHandle(el, this.context, style)) {
-                    paints.push([el, PAINT, "handle"]);
-                    continue;
-                }
-                if (profilePanel(el, this.context, style)) {
-                    paints.push([el, PAINT, "profile"]);
-                    continue;
-                }
-            }
-            if (button) continue;
-            if (bubble || arrow) {
-                if (bubble) markTipSvg(el, svgMarks);
-                measureArrow(el, bubble, paints);
-                continue;
-            }
-            // Only check Settings ancestry once per surface and only if a
-            // real fill or pseudo-element needs it.
-            let glass;
-            if (level && level !== "faint")
-                glass = inSettings(el, shells) && !el.matches(settingsDetail);
-            if (level) paints.push([el, PAINT, glass ? "glass" : level]);
-            if (popup) {
-                for (const [attr, pseudo] of [[BEFORE, "::before"], [AFTER, "::after"]]) {
-                    const ps = getComputedStyle(el, pseudo);
-                    if (ps.content !== '""' && ps.content !== "''") continue;
-                    if (ps.position !== "absolute" && ps.position !== "fixed") continue;
-                    const layer = this.level(ps);
-                    if (!layer) continue;
-                    if (layer !== "faint" && glass === undefined)
-                        glass = inSettings(el, shells) && !el.matches(settingsDetail);
-                    paints.push([el, attr, layer !== "faint" && glass ? "glass" : layer]);
-                }
-            }
-        }
-        for (const [node, isArrow] of svgMarks) node.toggleAttribute("data-mtb-tip-svg", isArrow);
-        for (const [el, attr, level] of paints) el.setAttribute(attr, level);
-    }
-
-    stop() {
-        if (!this.observer) return;
-        this.observer.disconnect();
-        this.observer = null;
-        this.layers = null;
-        if (this.frame !== null) cancelAnimationFrame(this.frame);
-        clearTimeout(this.fallback);
-        this.frame = this.fallback = null;
-        this.roots.clear();
-        this.changed.clear();
-        this.colours.clear();
-        this.classes.clear();
-        this.context = null;
-        for (const svg of document.querySelectorAll("[data-mtb-tip-svg]")) svg.removeAttribute("data-mtb-tip-svg");
-        for (const el of document.querySelectorAll(MARKED)) {
-            for (const name of [PAINT, BEFORE, AFTER]) el.removeAttribute(name);
-        }
-    }
-}
-
-// Fast mode has no subtree observer. Discord applies this sheet to new
-// channels and messages without sending the plugin any navigation events.
-const modeLabels = {
-    css: "CSS only (lightweight)",
-    background: "Background only",
-    extended: "Extended CSS (1.5.0)",
-    popouts: "Detailed popouts",
-    classic: "Full matching (1.4.5)"
-};
-const modeHelp = {
-    css: "Uses the Smaller Fixes panel classes and colours. Some popouts may keep their original colours.",
-    background: "Tints the main background only. Use this to compare switching speed.",
-    extended: "Restores the previous CSS-only styling without scanning chats.",
-    popouts: "Checks floating layers only. Chats and channel lists use CSS.",
-    classic: "Checks the whole interface. Switching servers or DMs may take longer."
-};
-
 // Use the exact class names and inherited colour settings from Smaller
-// Fixes. This mode has no relational selectors or per-message paint rules.
+// Fixes. There are no relational selectors or per-message paint rules.
 // Capture the underlying variables on :root before overriding them one
 // level down, so a change of album cannot compound the previous colour.
 function leanPalette(colour, light, strength) {
@@ -797,21 +204,79 @@ function leanPalette(colour, light, strength) {
     return ":root{" + saved.join("") + "} #app-mount{" + tinted.join("") + "}";
 }
 
+// Discord uses distinct classes for the card and the full-screen backdrop.
+// Keep these rules static across song changes, including in CSS-only mode.
+const componentDetailsCSS = [
+    // Join a Server and standard dialog cards. Leave the outer layer and controls alone.
+    ":is(#app-mount,body) :is(.container_dvN-MP,.root__KoJTP,.footer__KoJTP,.modal_sg1OPw):not(.user-profile-modal,.user-profile-themed) { background-image:var(--mt-paint-full)!important; }",
+
+    // The Settings panel and title bar sit inside an extra layout wrapper.
+    // Let both show the same opaque gradient as the rest of the window.
+    "#app-mount .modalContentInner__F9ieB :is(.content_3Rvb29,.contentHeader_3Rvb29,.contentBody_3Rvb29,.contentRegion_jnk11m,.contentRegionScroller_jnk11m) { background:transparent!important; }",
+    "#app-mount .sidebar_cR4ic2 .fixedContent_cR4ic2::after { content:none!important; }",
+
+    // Modern tooltips use an SVG caret, older ones use stacked CSS triangles.
+    ":is(#app-mount,body) :is(.tooltip_ZDdyhE,.tooltip_3_v8qp) { background:var(--mt-tip-fill)!important; --tooltip-pointer-bg:var(--mt-tip-fill)!important; }",
+    ":is(#app-mount,body) .caretIcon_ZDdyhE .caretFill_ZDdyhE { fill:var(--mt-tip-fill)!important; }",
+    ":is(#app-mount,body) .caretIcon_ZDdyhE .caretStroke_ZDdyhE { stroke:var(--mt-tip-fill)!important; }",
+    ":is(#app-mount,body) .tooltipPointer_3_v8qp,",
+    ":is(#app-mount,body) .tooltipPointerBg_3_v8qp::before,",
+    ":is(#app-mount,body) .tooltipPointerBg_3_v8qp::after { border-top-color:var(--mt-tip-fill)!important; }",
+
+    // Recent Members shares one background across the header, rows and footer.
+    // Leave selection, hover, roles and the new-members notice to Discord.
+    "#app-mount :is(.mainTableContainer_-blG2T,.mainTableContainer_mg3aTC) { background-image:var(--mt-paint-full)!important; }",
+
+    // SmallerFixes overlays messages with the header. Rebuild the sidebar stack
+    // over a solid fallback, keeping the gradient aligned to the window.
+    "#app-mount .title_z_gUBg, #app-mount .subtitleContainer_z_gUBg > .container_ybUK7Z {",
+    "  --mt-side-shade:linear-gradient(rgb(0 0 0 / 12%),rgb(0 0 0 / 12%));",
+    "  background:var(--mt-side-shade),linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint)),",
+    "    var(--mt-side-shade),var(--mt-header-backdrop),var(--mt-tip-fill)!important;",
+    "  background-attachment:fixed!important; background-size:cover!important; background-position:0 0!important;",
+    "}",
+
+    // Picker lists and their sticky headers share a colour token. Keeping it
+    // local avoids tinting emoji, sound buttons, GIFs or the selected tab.
+    "#app-mount .chrome_6w6tje { --custom-expression-picker-list-background:color-mix(in srgb,var(--mt-tip-fill) 48%,var(--background-surface-higher))!important; }",
+
+    // Only the neutral surfaces that paint over an already tinted parent.
+    // These are static class selectors, with no mutation or scroll listeners.
+    "#app-mount :is(",
+    // Inbox, pinned messages, thread browser, search results and date filter.
+    " .header_6bgemo,.messageGroupWrapper_6bgemo,.channelHeader_8ZcKCk,",
+    " .container_c0tu5x,.header_c0tu5x,.searchBox_c0tu5x,.searchResult_N3Anbl,",
+    " .resultsListContainer_TCJuwN,.calendarPicker_7yAVe6 .react-datepicker,",
+    " .calendarPicker_7yAVe6 .react-datepicker__header,",
+    // Expression picker shell, category rails, headers and command list.
+    " .contentWrapper_58b0l2,.soundboardHeader_58b0l2,.picker_1lN7Eh,.header_WSRqCO,",
+    " .header_rfDq2B,.container_rfDq2B,.header_-sZhZn,.header_vhuLMo,.categoryList_vhuLMo,",
+    " .categoryList_JnZDUL,.categoryList_OqO3ZE,.wrapper_OqO3ZE,.categoryHeader_3dKq9h,",
+    // Voice and stream details, role info, attachments and shortcuts.
+    " .noiseCancellationPopout_9U6LUN,.root_2NnKyB,.scroller_Xa_Vtp,.scroller_4AnA42,",
+    " .scroller_NbMTpy,.popoutContainer_f4FLXc,.popout_cCA_BL,.popoutHeaderContainer_cCA_BL,",
+    " .attachPopout_7TM4SO,.mediaMosaicAltTextPopout_j9Vvzj,.keyboardShortcutsModal_jCEr5v,",
+    // Other native cards with their own solid fill.
+    " .container_HeWz1C,.header_HeWz1C,.guildSection_Gl3WZ2,",
+    " .channelList__YOXq0,.header__YOXq0,.forumPost_MbQa-U,.mainPageScroller_IRnLy8",
+    "):not(:where(button,[role=button],[role=switch],.bd-button)) { background-image:var(--mt-paint-soft)!important; }",
+    "#app-mount .popover_81IzEA { background-color:var(--mt-tip-fill)!important; }",
+    "#app-mount .caretIcon_81IzEA .caretFill_81IzEA { fill:var(--mt-tip-fill)!important; }"
+].join("\n");
+
 function leanLayoutCSS(light) {
     const canvas = light ? "#f5f5f7" : "#131320";
     const divider = light ? "6%" : "13%";
-    const chip = "linear-gradient(var(--mt-profile-tint),var(--mt-profile-tint)),rgb(" +
-        (light ? "0 0 0" : "255 255 255") + " / ";
+    const ink = light ? "0 0 0" : "255 255 255";
     const win = ":is(.modalContentInner__F9ieB,[class^='standardSidebarView_'])";
-    const profile = ":is(.user-profile-default,.user-profile-popout,.user-profile-modal,.user-profile-sidebar)";
-    const normal = ":not(.user-profile-themed,.user-profile-themed *,.user-profile-custom,.user-profile-custom *)";
+    const profile = ":is(.user-profile-default,.user-profile-popout,.user-profile-modal,.user-profile-modal-v2,.user-profile-sidebar)";
+    const normal = ":not(.custom-user-profile-theme,.custom-user-profile-theme *,.user-profile-themed,.user-profile-themed *,.user-profile-custom,.user-profile-custom *)";
     const panels = [".chatContent_z_gUBg",".sidebarList_pog62O",".guilds_pog62O",".members_86es0b",
-        ".bar_3zSH5d",".title_z_gUBg",".applicationStore_6U3jXZ","[class^='peopleColumn_']",
+        ".bar_3zSH5d",".applicationStore_6U3jXZ","[class^='peopleColumn_']",
         "[class^='nowPlayingColumn_']","[class^='friendsEmpty_']","[class^='shop_']"];
     const list = ":is(aside,nav,[class^='settingsSidebar_'],[class^='sidebarRegion_'],[class^='sidebar_'])";
     return [
         "#app-mount :is(" + panels.join(",") + ") { background-image:linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint))!important; }",
-        "#app-mount .scrollableContainer_2x8-Qn > .inner_2x8-Qn { background-image:var(--mt-paint-soft)!important; }",
         // The modal keeps its own solid canvas and the outer scrim stays native.
         "#app-mount " + win + ",.mt-blend-settings { background:var(--mt-paint-full)," + canvas + "!important; }",
         "#app-mount " + win + " :is([class^='contentRegion_'],[class^='contentRegionScroller_'],[class^='settingsContent_'],[class^='settingsHeader_'],[class^='settingsPage_'],[class^='contentColumn_'],[class^='sidebarRegionScroller_']) { background:transparent!important; }",
@@ -824,107 +289,22 @@ function leanLayoutCSS(light) {
         "#app-mount " + win + " " + list + " :is([class^='scroller_'],[class^='searchContainer_'],[class^='sidebarHeader_'])::after { background:transparent!important;box-shadow:none!important; }",
         // Smaller Fixes menus already use the tinted --popout-color.
         "#app-mount :is([role=menu],[role=listbox],[popover],.bd-modal-root,[class^='emojiPicker_'],[class^='messagesPopoutWrap_'],[class^='autocomplete_'],[class^='expressionPicker_'],[class^='searchResultsWrap_']):not(.menu_M3qk4j,button,[role=button]) { background-image:var(--mt-paint-soft)!important; }",
-        "#app-mount " + profile + normal + " > :is([class^='inner_'],[class^='userProfileInner_'],[class^='userPopoutInner_'])" + normal + " { background-image:var(--mt-paint-full)!important; }",
-        "#app-mount " + profile + " :is([class^='username_'],[class^='usernameText_'],[class^='userTagUsername_'],[class^='usernameChip_'],[class^='handle_'])" + normal + " { background:" + chip + "12%)!important; }",
-        "#app-mount " + profile + " :is([class^='mutual' i],[class^='section_'],[class^='profileSection_'],[class^='gameCollection_'],[aria-label*='mutual' i])" + normal + " { background:" + chip + "8%)!important; }",
+        // The filters dropdown needs an opaque base even in a translucent custom theme.
+        ":is(#app-mount,body) .container_cbVzxY.container_cbVzxY { background:var(--mt-paint-full)," + canvas + "!important; }",
+        // Discord and ManaProfile share these tokens for badges, activities, roles,
+        // mutuals and the outer @name chip. Keep inner text and layout wrappers clear.
+        "#app-mount " + profile + normal + " {",
+        "  --user-profile-overlay-background:color-mix(in srgb,var(--mt-profile-tint) 40%,rgb(" + ink + " / 12%))!important;",
+        "  --user-profile-overlay-background-hover:color-mix(in srgb,var(--mt-profile-tint) 40%,rgb(" + ink + " / 22%))!important;",
+        "}",
+        "#app-mount " + profile + normal + " > :is(.inner_P1YEjQ,[class^='inner_'],[class^='userProfileInner_'],[class^='userPopoutInner_'])" + normal + " { background-image:var(--mt-paint-full)!important; }",
         ":is(#app-mount,body) :is(.tooltip_3_v8qp,[role=tooltip],[class^='tooltip_']) { background:var(--mt-tip-fill)!important; }",
         ":is(#app-mount,body) :is(.tooltipPointer_3_v8qp,[class^='tooltipPointer_'],[class^='tooltipArrow_'],[class^='tooltipCaret_'],[data-popper-arrow],[data-floating-ui-arrow]) { color:var(--mt-tip-fill)!important; border-top-color:var(--mt-tip-fill)!important; fill:var(--mt-tip-fill)!important; }",
         ":is(#app-mount,body) :is(.tooltipPointer_3_v8qp,[class^='tooltipPointer_'],[class^='tooltipArrow_'],[class^='tooltipCaret_']) :is(path,polygon):not([fill=none]) { fill:var(--mt-tip-fill)!important; }"
     ].join("\n");
 }
 
-function compactSettingsCSS(light) {
-    const canvas = light ? "#f5f5f7" : "#131320";
-    const divider = light ? "6%" : "13%";
-    const pane = ["contentRegion","contentRegionScroller","contentRegionShownSidebar",
-        "sidebarRegionScroller","settingsContent","settingsPage","settingsScroller",
-        "settingsContainer","contentContainer","pageBody","settingsMain","contentColumn",
-        "customColumn","settingsHeader"].map(part).join(",");
-    const nav = ["sidebarRegion","settingsSidebar","navSidebar","sidebar"].map(part).join(",");
-    const guard = ":not(:where(button,[role=button],[role=switch],.bd-button))";
-    // Nest these selectors once so that the Settings-matching logic is
-    // limited to the modal. Never paint the entire dialog as the window.
-    return [
-        ":is(#app-mount,body) " + settingsHost + guard + " { background:transparent!important; }",
-        ":is(#app-mount,body) " + settingsOverlay + guard + " { background:rgb(0 0 0 / 42%)!important; backdrop-filter:none!important; }",
-        ".mt-blend-settings { background:var(--mt-paint-full)," + canvas + "!important; }",
-        ":is(#app-mount,body) " + settingsWindow + guard + " {",
-        " background:var(--mt-paint-full)," + canvas + "!important;",
-        " & :is(" + pane + ")" + guard + ", & > :is(main," +
-            ["content","layout","main","wrapper","panel"].map(part).join(",") + ")" + guard + " { background:transparent!important; }",
-        " & :is(" + nav + ")" + guard + ", & > :is(nav,aside," + part("nav") + ") { background:rgb(0 0 0 / " + divider + ")!important; }",
-        " & " + part("sidebarRegion") + " :is(" + nav + ") { background:transparent!important; }",
-        " & :is(nav,aside," + nav + "," + part("sublist") + ") {",
-        "   & :is([class*='shadow' i],[class*='scrollEdge' i],[class*='gradient' i],[class*='fade' i]):empty,",
-        "   &::before, &::after, & :is([class*='scroller' i],[class*='searchContainer' i],[class*='sidebarHeader' i])::before,",
-        "   & :is([class*='scroller' i],[class*='searchContainer' i],[class*='sidebarHeader' i])::after { background:transparent!important; box-shadow:none!important; }",
-        "   & :is([class*='scroller' i],[class*='scrollContainer' i]) { box-shadow:none!important; mask-image:none!important; }",
-        " }",
-        "}"
-    ].join("\n");
-}
-
-function quickPopupCSS(light) {
-    const neutralProfile = ":is(" + profileScope + "):not(:where(" + customProfile + "))";
-    const themed = ":where(" + customProfile + ")";
-    const defaultOnly = ":not(" + themed + "," + themed + " *)";
-    const ink = light ? "0 0 0" : "255 255 255";
-    const chip = "linear-gradient(var(--mt-profile-tint),var(--mt-profile-tint)),rgb(" + ink + " / ";
-    const popup = ["menu","popout","popoutContainer","messagesPopoutWrap","picker","emojiPicker",
-        "autocomplete","searchResultsWrap","searchPopout","expressionPicker","quickSwitcher",
-        "recentMentionsPopout","inbox","noiseCancellationPopout","quickswitcher","searchResults","resultsGroup"].map(part).join(",");
-    const tip = ":is(#app-mount,body) ";
-    const pointer = ":is(" + tipShape + "," + tipBox + " " + otherShape + ")";
-    return [
-        ":is(#app-mount,body) :is(" + popup + ",[role=menu],[role=listbox],[popover],.bd-modal-root)" +
-            ":not(:where(button,[role=button])) { background-image:var(--mt-paint-soft)!important; }",
-        "#app-mount .menu_M3qk4j::before { background-image:var(--mt-paint-soft)!important; }",
-        "#app-mount .menu_M3qk4j { background-image:none!important; }",
-        "#app-mount :is([role=dialog],[role=alertdialog]) > :is(" + part("root") + "," + part("modalRoot") + "):not(:has(.sublist_cR4ic2,.modalContentInner__F9ieB)) { background-image:var(--mt-paint-full)!important; }",
-        "#app-mount " + neutralProfile + " {",
-        "  &:not(" + themed + " *) {",
-        "    & :is(" + part("userProfileInner") + "," + part("userPopoutInner") + "," + part("profileBody") +
-            ")" + defaultOnly + ", & > " + part("inner") + defaultOnly + " { background-image:var(--mt-paint-full)!important; }",
-        "    & :is(" + [part("username"),part("userTagUsername"),part("usernameChip"),part("handle"),part("usernameText"),part("userHandle")].join(",") +
-            ")" + defaultOnly + ":not(:where([class*='displayName'],[class*='guildTag'],[class*='nickname'])) { background:" + chip + "12%)!important; }",
-        "    & :is(" + ["mutualFriends","mutualGuilds","mutualServers","mutuals","mutualsButton","profileSection","gameCollection","section"].map(part).join(",") +
-            ",[aria-label*='mutual' i])" + defaultOnly + " { background:" + chip + "8%)!important; }",
-        "  }",
-        "}",
-        tip + tipBox + " { background:var(--mt-tip-fill)!important; }",
-        tip + pointer + " { color:var(--mt-tip-fill)!important; border-top-color:var(--mt-tip-fill)!important; }",
-        tip + pointer + ":is(svg), " + tip + pointer + " :is(svg,path,polygon):not([fill=none]) { fill:var(--mt-tip-fill)!important; }"
-    ].join("\n");
-}
-
-function fastLayoutCSS(light, detailed) {
-    const rules = [
-        "#app-mount :is(" + surfaces + "):not(:where(button,[role=button],.bd-button)) {",
-        "  box-shadow:inset 0 0 0 100vmax var(--mt-blend-tint)!important;",
-        "}",
-        // SmallerFixes paints the actual chat bubbles on these elements.
-        "#app-mount .contents_2i8Bfm > .markup_ku1OHH:not(:empty),",
-        "#app-mount :is(" + part("channelTextArea") + "," + part("scrollableContainer") + ") " + part("inner") +
-            ":not(:where(button,[role=button])) { background-image:var(--mt-paint-soft)!important; }",
-        compactSettingsCSS(light)
-    ];
-    if (detailed) rules.push(surfaceRules(), profileRules(light), tooltipCSS());
-    else rules.push(quickPopupCSS(light));
-    return rules.join("\n");
-}
-
-// Only use purpose-built floating layer roots. Never promote the app, a
-// channel or the document to a popup root if Discord changes its markup.
-function floatingLayers() {
-    const selector = [part("layerContainer"),"[data-popout-root]",".bd-modal-root"].join(",");
-    return Array.from(document.querySelectorAll(selector)).filter(el =>
-        el !== document.body && el.id !== "app-mount" &&
-        !el.querySelector("#app-mount," + part("chatContent") + "," + part("sidebarList")));
-}
-
 module.exports = class MusicThemeBlend {
-    mode = "css";
-    painter = new SurfacePainter();
     running = false;
     generation = 0;
     strength = DEFAULT_STRENGTH;
@@ -933,11 +313,8 @@ module.exports = class MusicThemeBlend {
     start() {
         if (this.running) return;
         this.running = true;
-        const preference = BdApi.Data.load(NAME, "colourMode");
-        this.mode = Object.hasOwn(modeLabels, preference) ? preference : "css";
         const saved = BdApi.Data.load(NAME, "strength");
         this.strength = Number.isFinite(saved) ? clamp(saved, 0, 60) : DEFAULT_STRENGTH;
-        this.painter.mount = document.getElementById("app-mount");
         this.themeObserver = new MutationObserver(changes => {
             if (!this.running || !this.renderKey || !(this.preview || this.cover)) return;
             const themeKey = cls => (cls || "").split(/\s+/).filter(c => /^(?:theme-|custom-theme|system-theme)/.test(c)).sort().join(" ");
@@ -945,25 +322,14 @@ module.exports = class MusicThemeBlend {
             if (!changes.length) return;
             const changed = changes.some(m => {
                 if (m.attributeName !== "style") return themeKey(m.oldValue) !== themeKey(m.target.className);
-                if (this.mode === "classic") return true;
                 // Ignore unrelated inline changes such as modal scroll locks.
                 const background = value => (value || "").split(";").filter(rule =>
                     /^\s*(?:background(?:-image|-color)?|--[\w-]*(?:background|theme|gradient)[\w-]*)\s*:/i.test(rule)).join(";");
                 return background(m.oldValue) !== background(m.target.getAttribute("style"));
             });
-            if (!changed) {
-                if (this.mode !== "classic") return;
-                // Preserve local appearance changes such as a body class toggle.
-                for (const m of changes) if (m.target !== document.documentElement)
-                    this.painter.roots.add(m.target);
-                if (this.painter.observer && this.painter.roots.size) this.painter.schedule();
-                return;
-            }
+            if (!changed) return;
             clearTimeout(this.themeTimer);
-            this.themeTimer = setTimeout(() => {
-                this.render(true);
-                if (this.painter.observer) this.painter.refresh();
-            }, 80);
+            this.themeTimer = setTimeout(() => this.render(true), 80);
         });
         for (const node of [document.documentElement, document.body, document.getElementById("app-mount")]) {
             if (node) this.themeObserver.observe(node, {attributeFilter: ["class", "style"], attributeOldValue: true});
@@ -990,7 +356,6 @@ module.exports = class MusicThemeBlend {
         this.clearStyles();
         this.themeObserver?.disconnect();
         this.themeObserver = null;
-        this.painter.mount = null;
         clearTimeout(this.themeTimer);
         this.generation++;
         this.controller?.abort();
@@ -1091,20 +456,10 @@ module.exports = class MusicThemeBlend {
         this.render();
     }
 
-    changeMode(mode) {
-        if (!Object.hasOwn(modeLabels, mode) || this.mode === mode) return;
-        clearTimeout(this.themeTimer);
-        this.clearStyles();
-        this.mode = mode;
-        BdApi.Data.save(NAME, "colourMode", mode);
-        this.render();
-    }
-
     clearStyles() {
-        this.painter.stop();
         if (this.layoutLight !== undefined) BdApi.DOM.removeStyle(NAME);
         if (this.renderKey) BdApi.DOM.removeStyle(PALETTE);
-        this.renderKey = this.layoutLight = this.layoutMode = this.backdrop = this.backdropRGB = undefined;
+        this.renderKey = this.layoutLight = this.backdrop = this.backdropRGB = undefined;
     }
 
     render(force = false) {
@@ -1135,49 +490,27 @@ module.exports = class MusicThemeBlend {
 
         // The selectors do not depend on the artwork. Install them once per
         // light/dark mode. Only the small palette changes between songs.
-        // In CSS mode no node lists are collected and SurfacePainter is
-        // never started. Detailed mode watches only the floating containers.
-        const layers = this.mode === "popouts" ?
-            (this.painter.layers?.length && this.painter.layers.every(el => el.isConnected) ?
-                this.painter.layers : floatingLayers()) : null;
-        if (layers && this.painter.observer && this.painter.layers !== layers) this.painter.stop();
-        const activeMode = layers && !layers.length ? "css" : this.mode;
-        const lean = activeMode === "css" || activeMode === "background";
-        const newLayout = this.layoutLight !== light || this.layoutMode !== activeMode;
+        const newLayout = this.layoutLight !== light;
         if (newLayout && this.layoutLight !== undefined) BdApi.DOM.removeStyle(NAME);
         if (this.renderKey) BdApi.DOM.removeStyle(PALETTE);
         // Read the native gradient without our palette. Slider events can
         // reuse the same backdrop, which references the new wash by variable.
         if (force || newLayout || !this.backdrop || this.backdropRGB !== rgb) {
-            this.backdrop = backdropRules("var(--mt-paint-full)", lean);
+            this.backdrop = backdropRules("var(--mt-paint-full)");
             this.backdropRGB = rgb;
         }
         const panelAlpha = this.backdrop.hasGradient ? Math.round(alpha * 0.48 * 100) / 100 : alpha;
         const tint = colour(0, light ? 73 : tone, panelAlpha);
-        const palette = activeMode === "background"
-            ? [":root { --mt-frame:" + frame + "; --mt-paint-full:" + wash + "; }", ...this.backdrop.rules]
-            : ["#app-mount { --mt-blend-tint: " + tint + "; --mt-frame: " + frame + "; }",
-                ...this.backdrop.rules, paletteCSS(wash, colour, light, alpha)];
-        if (activeMode === "css") palette.push(leanPalette(colour, light, alpha));
+        const palette = [
+            "#app-mount { --mt-blend-tint: " + tint + "; --mt-frame: " + frame + "; }",
+            ...this.backdrop.rules, paletteCSS(wash, colour, light, alpha), leanPalette(colour, light, alpha)
+        ];
         BdApi.DOM.addStyle(PALETTE, palette.join("\n"));
         this.renderKey = key;
         if (newLayout) {
-            const sheet = activeMode === "background" ? "" :
-                activeMode === "css" ? leanLayoutCSS(light) :
-                activeMode === "classic" ? [
-                surfaceRules(),
-                settingsCSS("var(--mt-paint-full)", light),
-                profileRules(light),
-                tooltipCSS(),
-                "#app-mount :is(" + surfaces + ")" + outsideButtons + " {",
-                "  box-shadow: inset 0 0 0 100vmax var(--mt-blend-tint) !important;",
-                "}"
-            ].join("\n") : fastLayoutCSS(light, activeMode === "popouts");
-            if (sheet) BdApi.DOM.addStyle(NAME, sheet);
+            BdApi.DOM.addStyle(NAME, leanLayoutCSS(light) + "\n" + componentDetailsCSS);
             this.layoutLight = light;
-            this.layoutMode = activeMode;
         }
-        if (activeMode === "classic" || activeMode === "popouts") this.painter.start(layers);
     }
 
     setStatus(text) {
@@ -1235,26 +568,7 @@ module.exports = class MusicThemeBlend {
             this.render();
             this.previewTimer = setTimeout(() => this.endPreview(), 20000);
         };
-        const modeLabel = document.createElement("label");
-        modeLabel.append("Colouring mode");
-        const select = document.createElement("select");
-        select.style.cssText = "display:block;width:100%;margin-top:8px;padding:8px;border-radius:6px;color:inherit;background:var(--background-surface-high,#292932)";
-        for (const [key, title] of Object.entries(modeLabels)) {
-            const option = document.createElement("option");
-            option.value = key;
-            option.textContent = title;
-            select.append(option);
-        }
-        select.value = this.mode;
-        const help = document.createElement("div");
-        help.style.cssText = "font-size:13px;line-height:1.4;color:var(--text-muted,inherit)";
-        help.textContent = modeHelp[this.mode];
-        select.onchange = () => {
-            this.changeMode(select.value);
-            help.textContent = modeHelp[this.mode];
-        };
-        modeLabel.append(select);
-        panel.append(modeLabel, help, label, row, button);
+        panel.append(label, row, button);
         this.setStatus(this.status);
         this.render();
         return panel;
