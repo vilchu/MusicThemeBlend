@@ -2,13 +2,14 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Tints the Settings window and tooltips while preserving the backdrop and buttons.
- * @version 1.4.1
+ * @version 1.4.3
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
 // Adapted from the supplied MusicTheme 1.6.1. No automatic upstream updates:
 // the upstream version replaces surface colours, including transparent ones.
 const NAME = "MusicThemeBlend";
+const PALETTE = NAME + "-palette";
 const EVENT = "SELF_PRESENCE_STORE_UPDATE";
 const DEFAULT_STRENGTH = 30;
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -213,9 +214,33 @@ const profileCandidate = [mutualHint, cardHint, "button", '[role="button"]',
     '[role="button"] > div', "button > div", part("container"), part("wrapper"),
     part("clickable"), part("sectionItem"), part("listItem"), part("panel")].join(",");
 
-function profilePanel(el, context) {
-    if (!el.matches(profileCandidate) || !el.closest(profileScope) || el.closest(customProfile)) return false;
-    const style = getComputedStyle(el);
+// An @handle is often a tiny copy button. Match its own background, never
+// the whole row containing the display name, pronouns or server tag.
+const handleHint = ["username","userName","userTagUsername","usernameText","usernameChip",
+    "usernameWrapper","usernameContainer","handle","userHandle","userTag"].map(part).join(",");
+const handleExclude = ['[role="heading"]',"h1","h2","h3","[contenteditable=true]",
+    ...["displayName","nickname","globalName","pronouns","clanTag","guildTag","guildBadge",
+        "primaryGuild","badge","role","bio","userBio","description","messageContent",
+        "markup","activity","statusBubble","customStatus","mutualFriends","mutualGuilds"].map(part)
+].join(",");
+
+function profileHandle(el, context, style) {
+    if (el.childElementCount > 3 || !el.matches("span,div,button,a,bdi,strong,small") ||
+        el.closest(handleExclude)) return false;
+    const label = el.textContent.replace(/[\u200B-\u200F\u2066-\u2069\uFEFF]/g, "").trim();
+    if (!/^@?[\w.]{1,32}$/.test(label)) return false;
+    // Some themes draw the @ as a generated prefix rather than a text node.
+    if (!label.startsWith("@") && !el.matches(handleHint) && !el.querySelector(handleHint) &&
+        !el.parentElement?.matches(handleHint)) return false;
+    if (el.querySelector(handleExclude + ',button,[role="button"],input,textarea')) return false;
+    if (style.display === "none" || style.backgroundImage !== "none" || style.maskImage !== "none" ||
+        style.backgroundClip === "text") return false;
+    const [r,g,b,a] = sampleColour(style.backgroundColor, context);
+    return a >= 0.60 && Math.max(r,g,b) - Math.min(r,g,b) <= 40;
+}
+
+function profilePanel(el, context, style) {
+    if (!el.matches(profileCandidate)) return false;
     if (style.backgroundImage !== "none" || style.maskImage !== "none" ||
         style.display === "none" || style.backgroundColor === "rgba(0, 0, 0, 0)") return false;
     // Replace solid neutral fills only. Leave art, accents, chips and
@@ -235,14 +260,17 @@ function profilePanel(el, context) {
     return el.matches(cardHint) && parseFloat(style.borderTopLeftRadius) >= 4;
 }
 
-function profileRules(colour, light, strength) {
+function profileRules(light) {
     // Let the tinted profile show through, like the existing translucent
     // cards. Keep a distinct hover fill without colouring the icons.
-    const tint = colour(0, light ? 58 : 66, strength * 0.20);
+    const tint = "var(--mt-profile-tint)";
     const overlay = "linear-gradient(" + tint + ", " + tint + "), ";
     const prefix = ':is(#app-mount,body) [data-mtb-coat="profile"][data-mtb-coat]';
     const ink = light ? "0 0 0" : "255 255 255";
-    return [prefix + " { background: " + overlay + "rgb(" + ink + " / 8%) !important; }",
+    const handle = ':is(#app-mount,body) [data-mtb-coat="handle"][data-mtb-coat]';
+    return [handle + " { background: " + overlay + "rgb(" + ink + " / 12%) !important; }",
+        handle + ":is(:hover,:focus-visible) { background: " + overlay + "rgb(" + ink + " / 17%) !important; }",
+        prefix + " { background: " + overlay + "rgb(" + ink + " / 8%) !important; }",
         prefix + ":is(:hover,:focus-visible) { background: " + overlay + "rgb(" + ink + " / 13%) !important; }"
     ].join("\n");
 }
@@ -276,8 +304,8 @@ function sidebarEdgeRules(root) {
     ].join("\n");
 }
 
-function inSettings(el) {
-    const shell = el.closest(settingsWindow);
+function inSettings(el, shells) {
+    const shell = nearest(el, settingsWindow, shells);
     if (!shell) return false;
     const floating = el.closest(floatingChild);
     // A menu that opens over Settings keeps its usual solid popout treatment.
@@ -322,17 +350,21 @@ const tipShape = ':is(' + ["tooltipPointer","tooltipArrow","tooltipCaret"].map(p
 const otherShape = ':is(' + ["arrow","caret","pointer"].map(part).join(",") + ')';
 const tipPointer = ':is(' + tipShape + ', ' + tipBox + ' ' + otherShape + ', ' +
     tipBox + ' + ' + otherShape + ', ' + otherShape + ':has(+ ' + tipBox + '))';
+const arrowShape = tipShape + "," + otherShape;
+const profileRoots = profileScope + "," + customProfile;
 const tipSvg = ':is(svg' + tipPointer + ', ' + tipPointer + ' svg, ' + tipBox + ' > svg[data-mtb-tip-svg])';
 
-function tooltipCSS(colour, light, strength) {
+function tooltipFill(colour, light, strength) {
     // Opaque joint: an arrow cannot sample the blurred area under the bubble.
     // Use one colour for both so the seam stays invisible on gradients.
-    const fill = "color-mix(in srgb, " + colour(0, light ? 71 : 35, 100) +
+    return "color-mix(in srgb, " + colour(0, light ? 71 : 35, 100) +
         " " + strength + "%, " + (light ? "#f5f5f7" : "#131320") + ")";
+}
+
+function tooltipCSS() {
     const scope = ":is(#app-mount, body) ";
     const svg = scope + tipSvg + outsideButtons;
     const rules = [
-        ":root { --mt-tip-fill: " + fill + "; }",
         scope + tipBox + outsideButtons + " { background:var(--mt-tip-fill) !important; }",
         scope + tipPointer + outsideButtons + ", " + svg + " { color:var(--mt-tip-fill) !important; }",
         svg + ":not([fill=none]), " + svg + " :is(path,polygon,rect,use):not([fill=none]) { fill:var(--mt-tip-fill) !important; }",
@@ -368,12 +400,12 @@ function measureArrow(el, bubble, paints) {
 
 // Some tooltips use an unnamed, absolutely positioned SVG next to the text.
 // Only inspect direct children. A glyph in the content is not a pointer.
-function markTipSvg(box) {
+function markTipSvg(box, marks) {
     for (const node of box.querySelectorAll(":scope > svg")) {
         const style = getComputedStyle(node);
         const isArrow = style.position === "absolute" && parseFloat(style.width) <= 28 &&
             parseFloat(style.height) <= 28 && !node.matches('[role="img"], [aria-label], ' + part("icon"));
-        node.toggleAttribute("data-mtb-tip-svg", isArrow);
+        marks.push([node, isArrow]);
     }
 }
 
@@ -407,15 +439,25 @@ const POPUP = [
         "contentRegionScroller","sidebarRegionScroller","modalContentInner"].map(part)
 ].join(",");
 
-function surfaceRules(wash, colour, light, strength) {
+function paletteCSS(wash, colour, light, strength) {
     // Background images are behind the content, so labels, icons, avatars
     // and text retain their colours. Lower-opacity fills need less tint.
     const soft = colour(0, light ? 74 : 34, strength * 0.48);
     const faint = colour(0, light ? 74 : 34, strength * 0.20);
-    const rules = [
-        ":root { --mt-opaque-tint: " + colour(0, light ? 74 : 34, strength) + "; --mt-paint-full: " + wash + "; --mt-paint-soft: linear-gradient(" + soft + "," + soft +
-        "); --mt-paint-faint: linear-gradient(" + faint + "," + faint + "); }"
-    ];
+    return [
+        ":root {",
+        "  --mt-opaque-tint: " + colour(0, light ? 74 : 34, strength) + ";",
+        "  --mt-paint-full: " + wash + ";",
+        "  --mt-paint-soft: linear-gradient(" + soft + "," + soft + ");",
+        "  --mt-paint-faint: linear-gradient(" + faint + "," + faint + ");",
+        "  --mt-profile-tint: " + colour(0, light ? 58 : 66, strength * 0.20) + ";",
+        "  --mt-tip-fill: " + tooltipFill(colour, light, strength) + ";",
+        "}"
+    ].join("\n");
+}
+
+function surfaceRules() {
+    const rules = [];
     for (const [attribute, pseudo] of [[PAINT, ""], [BEFORE, "::before"], [AFTER, "::after"]]) {
         rules.push(':is(#app-mount, body) [' + attribute + '="glass"]' + outsideButtons + pseudo +
             " { background: transparent !important; }");
@@ -443,6 +485,22 @@ function sampleColour(value, context) {
     return [r,g,b,a/255];
 }
 
+// Cache ancestry only for this batch. Reparenting, theme changes and
+// newly mounted portals cannot leave stale matches in the next frame.
+function nearest(el, selector, cache) {
+    if (cache.has(el)) return cache.get(el);
+    const parent = el.parentElement;
+    let match;
+    if (parent && cache.has(parent)) {
+        match = el.matches(selector) ? el : cache.get(parent);
+    } else {
+        match = el.closest(selector);
+        if (parent && match !== el) cache.set(parent, match);
+    }
+    cache.set(el, match);
+    return match;
+}
+
 class SurfacePainter {
     roots = new Set();
     changed = new Set();
@@ -457,12 +515,10 @@ class SurfacePainter {
         canvas.width = canvas.height = 1;
         this.context = canvas.getContext("2d", {willReadFrequently:true});
         this.observer = new MutationObserver(records => {
+            const parents = new Set();
             for (const m of records) {
                 if (m.type === "childList") {
-                    if (m.target instanceof HTMLElement && m.target.matches(tipBox)) this.changed.add(m.target);
-                    // Counts and labels may arrive after the card is mounted.
-                    if (m.target instanceof HTMLElement && m.target.matches(profileCandidate) &&
-                        m.target.closest(profileScope)) this.changed.add(m.target);
+                    if (m.target instanceof HTMLElement) parents.add(m.target);
                     for (const node of m.addedNodes) {
                         if (!(node instanceof HTMLElement)) continue;
                         this.roots.add(node);
@@ -472,8 +528,22 @@ class SurfacePainter {
                         }
                     }
                 } else if (m.target instanceof HTMLElement) {
-                    if (m.attributeName === "role" || m.attributeName === "type" || m.target === document.body || m.target.id === "app-mount") this.roots.add(m.target);
+                    // Root theme changes are already batched by themeObserver.
+                    if (m.target === document.body || m.target === this.mount) continue;
+                    if (m.attributeName === "role" || m.attributeName === "type" ||
+                        m.target.id === "app-mount" ||
+                        (m.attributeName === "class" && m.target.matches(profileRoots)))
+                        this.roots.add(m.target);
                     else this.changed.add(m.target);
+                }
+            }
+            // React can append many children to a single list in one commit.
+            for (const parent of parents) {
+                if (!parent.isConnected) continue;
+                if (parent.matches(tipBox)) this.changed.add(parent);
+                if (parent.closest(profileScope)) {
+                    this.changed.add(parent);
+                    if (parent.parentElement) this.changed.add(parent.parentElement);
                 }
             }
             if (this.roots.size || this.changed.size) this.schedule();
@@ -550,39 +620,61 @@ class SurfacePainter {
             if (!el.hasAttribute(PAINT) && !el.hasAttribute(BEFORE) && !el.hasAttribute(AFTER)) continue;
             for (const name of [PAINT, BEFORE, AFTER]) el.removeAttribute(name);
         }
-        const paints = [];
+        const paints = [], svgMarks = [];
+        const profiles = new Map(), buttons = new Map(), shells = new Map(), skipped = new Map();
         for (const el of batch) {
-            if (!el.isConnected || el === document.body || el.matches(MEDIA) ||
-                el.matches(EXISTING) || el.closest("[data-mtb-skip]")) continue;
-            if (profilePanel(el, this.context)) {
-                paints.push([el, PAINT, "profile"]);
-                continue;
+            if (!el.isConnected || el === document.body || el.matches(MEDIA)) continue;
+            // Do not request computed styles for controls and their icons.
+            // The profile exceptions below can themselves be copy buttons.
+            const button = nearest(el, buttonScope, buttons);
+            if (button && (!nearest(el, profileScope, profiles) || el.closest(customProfile))) continue;
+            const popup = el.matches(POPUP);
+            const bubble = popup && el.matches(tipBox);
+            const arrow = !bubble && el.matches(arrowShape) && el.matches(tipPointer);
+            const style = getComputedStyle(el);
+            const level = this.level(style);
+            // Most text, chat wrappers and positioning elements are clear.
+            // Avoid long ancestor and :has() checks when nothing can be drawn.
+            const filled = style.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+                style.backgroundColor !== "transparent" && style.backgroundImage === "none";
+            if (!level && !filled && !popup && !bubble && !arrow) continue;
+            if (el.matches(EXISTING) || nearest(el, "[data-mtb-skip]", skipped)) continue;
+            if (filled && nearest(el, profileScope, profiles) && !el.closest(customProfile)) {
+                if (profileHandle(el, this.context, style)) {
+                    paints.push([el, PAINT, "handle"]);
+                    continue;
+                }
+                if (profilePanel(el, this.context, style)) {
+                    paints.push([el, PAINT, "profile"]);
+                    continue;
+                }
             }
-            if (el.closest(buttonScope)) continue;
-            const bubble = el.matches(tipBox);
-            if (bubble || el.matches(tipPointer)) {
-                if (bubble) markTipSvg(el);
+            if (button) continue;
+            if (bubble || arrow) {
+                if (bubble) markTipSvg(el, svgMarks);
                 measureArrow(el, bubble, paints);
                 continue;
             }
-            const style = getComputedStyle(el);
-            const level = this.level(style);
-            // Let the solid canvas show through the layout wrappers.
-            // Cards and form fields keep their own surface treatment.
-            const glass = (level === "full" || level === "gradient" || level === "soft") &&
-                inSettings(el) && !el.matches(settingsDetail);
+            // Only check Settings ancestry once per surface and only if a
+            // real fill or pseudo-element needs it.
+            let glass;
+            if (level && level !== "faint")
+                glass = inSettings(el, shells) && !el.matches(settingsDetail);
             if (level) paints.push([el, PAINT, glass ? "glass" : level]);
-            if (el.matches(POPUP)) {
+            if (popup) {
                 for (const [attr, pseudo] of [[BEFORE, "::before"], [AFTER, "::after"]]) {
                     const ps = getComputedStyle(el, pseudo);
                     if (ps.content !== '""' && ps.content !== "''") continue;
                     if (ps.position !== "absolute" && ps.position !== "fixed") continue;
                     const layer = this.level(ps);
-                    if (layer) paints.push([el, attr,
-                        layer !== "faint" && inSettings(el) && !el.matches(settingsDetail) ? "glass" : layer]);
+                    if (!layer) continue;
+                    if (layer !== "faint" && glass === undefined)
+                        glass = inSettings(el, shells) && !el.matches(settingsDetail);
+                    paints.push([el, attr, layer !== "faint" && glass ? "glass" : layer]);
                 }
             }
         }
+        for (const [node, isArrow] of svgMarks) node.toggleAttribute("data-mtb-tip-svg", isArrow);
         for (const [el, attr, level] of paints) el.setAttribute(attr, level);
     }
 
@@ -616,14 +708,21 @@ module.exports = class MusicThemeBlend {
         this.running = true;
         const saved = BdApi.Data.load(NAME, "strength");
         this.strength = Number.isFinite(saved) ? clamp(saved, 0, 60) : DEFAULT_STRENGTH;
+        this.painter.mount = document.getElementById("app-mount");
         this.themeObserver = new MutationObserver(changes => {
-            if (!this.running || !(this.preview || this.cover)) return;
+            if (!this.running || !this.painter.observer || !(this.preview || this.cover)) return;
             const themeKey = cls => (cls || "").split(/\s+/).filter(c => /^(?:theme-|custom-theme|system-theme)/.test(c)).sort().join(" ");
             const changed = changes.some(m => m.attributeName === "style" ||
                 themeKey(m.oldValue) !== themeKey(m.target.className));
-            if (!changed) return;
+            if (!changed) {
+                // Preserve local appearance changes such as a body class toggle.
+                for (const m of changes) if (m.target !== document.documentElement)
+                    this.painter.roots.add(m.target);
+                if (this.painter.observer && this.painter.roots.size) this.painter.schedule();
+                return;
+            }
             clearTimeout(this.themeTimer);
-            this.themeTimer = setTimeout(() => { this.render(); this.painter.refresh(); }, 80);
+            this.themeTimer = setTimeout(() => { this.render(true); this.painter.refresh(); }, 80);
         });
         for (const node of [document.documentElement, document.body, document.getElementById("app-mount")]) {
             if (node) this.themeObserver.observe(node, {attributeFilter: ["class", "style"], attributeOldValue: true});
@@ -647,9 +746,10 @@ module.exports = class MusicThemeBlend {
 
     stop() {
         this.running = false;
-        this.painter.stop();
+        this.clearStyles();
         this.themeObserver?.disconnect();
         this.themeObserver = null;
+        this.painter.mount = null;
         clearTimeout(this.themeTimer);
         this.generation++;
         this.controller?.abort();
@@ -663,7 +763,6 @@ module.exports = class MusicThemeBlend {
         this.statusNode = null;
         this.previewButton = null;
         this.swatch = null;
-        BdApi.DOM.removeStyle(NAME);
         this.dispatcher?.unsubscribe(EVENT, this.onPresence);
         if (this.storeListener) this.store?.removeChangeListener(this.readPresence);
         this.storeListener = false;
@@ -751,50 +850,77 @@ module.exports = class MusicThemeBlend {
         this.render();
     }
 
-    render() {
+    clearStyles() {
+        this.painter.stop();
+        if (this.layoutLight !== undefined) BdApi.DOM.removeStyle(NAME);
+        if (this.renderKey) BdApi.DOM.removeStyle(PALETTE);
+        this.renderKey = this.layoutLight = this.backdrop = this.backdropRGB = undefined;
+    }
+
+    render(force = false) {
         if (!this.running) return;
         const rgb = this.preview || this.cover;
-        if (this.swatch) this.swatch.style.backgroundColor = rgb ? "rgb(" + rgb.join(",") + ")" : "transparent";
+        if (this.swatch) {
+            const swatch = rgb ? "rgb(" + rgb.join(", ") + ")" : "transparent";
+            if (this.swatch.style.backgroundColor !== swatch) this.swatch.style.backgroundColor = swatch;
+        }
         if (!rgb || !this.strength) {
-            this.painter.stop();
-            BdApi.DOM.removeStyle(NAME);
+            this.clearStyles();
             return;
         }
+        const light = document.documentElement.classList.contains("theme-light") ||
+            Boolean(document.querySelector("body.theme-light, #app-mount.theme-light"));
+        const alpha = this.strength;
+        const key = rgb.join(",") + ":" + alpha + ":" + light;
+        if (!force && this.renderKey === key) return;
         const [h,s,l] = this.rgbToHsl(...rgb);
         const hue = Math.round(h);
         const sat = Math.round(Math.min(82, s));
         const tone = Math.round(clamp(l * 0.65, 24, 39));
-        const light = document.documentElement.classList.contains("theme-light") ||
-            Boolean(document.querySelector("body.theme-light, #app-mount.theme-light"));
-        const alpha = this.strength;
         const colour = (hueOffset, level, opacity) =>
             "hsl(" + (hue + hueOffset + 360) % 360 + " " + sat + "% " + level + "% / " + opacity + "%)";
         const frame = colour(0, light ? 74 : tone, alpha);
         const wash = "linear-gradient(155deg, " + colour(-12, light ? 79 : tone + 6, alpha) + ", " +
             colour(12, light ? 70 : tone - 5, alpha) + ")";
-        BdApi.DOM.removeStyle(NAME);
-        const backdrop = backdropRules(wash);
-        // Keep a smaller local tint on panels which have their own fills.
-        // On regular opaque themes the local fill still carries the full colour.
-        const panelAlpha = backdrop.hasGradient ? Math.round(alpha * 0.48 * 100) / 100 : alpha;
+
+        // The selectors do not depend on the artwork. Install them once per
+        // light/dark mode. Only the small palette changes between songs.
+        const newLayout = this.layoutLight !== light;
+        if (newLayout && this.layoutLight !== undefined) BdApi.DOM.removeStyle(NAME);
+        if (this.renderKey) BdApi.DOM.removeStyle(PALETTE);
+        // Read the native gradient without our palette. Slider events can
+        // reuse the same backdrop, which references the new wash by variable.
+        if (force || newLayout || !this.backdrop || this.backdropRGB !== rgb) {
+            this.backdrop = backdropRules("var(--mt-paint-full)");
+            this.backdropRGB = rgb;
+        }
+        const panelAlpha = this.backdrop.hasGradient ? Math.round(alpha * 0.48 * 100) / 100 : alpha;
         const tint = colour(0, light ? 73 : tone, panelAlpha);
-        BdApi.DOM.addStyle(NAME, [
+        BdApi.DOM.addStyle(PALETTE, [
             "#app-mount { --mt-blend-tint: " + tint + "; --mt-frame: " + frame + "; }",
-            ...backdrop.rules,
-            surfaceRules(wash, colour, light, alpha),
-            settingsCSS(wash, light),
-            profileRules(colour, light, alpha),
-            tooltipCSS(colour, light, alpha),
-            "#app-mount :is(" + surfaces + ")" + outsideButtons + " {",
-            "  box-shadow: inset 0 0 0 100vmax var(--mt-blend-tint) !important;",
-            "}"
+            ...this.backdrop.rules,
+            paletteCSS(wash, colour, light, alpha)
         ].join("\n"));
+        this.renderKey = key;
+        if (newLayout) {
+            BdApi.DOM.addStyle(NAME, [
+                surfaceRules(),
+                settingsCSS("var(--mt-paint-full)", light),
+                profileRules(light),
+                tooltipCSS(),
+                "#app-mount :is(" + surfaces + ")" + outsideButtons + " {",
+                "  box-shadow: inset 0 0 0 100vmax var(--mt-blend-tint) !important;",
+                "}"
+            ].join("\n"));
+            this.layoutLight = light;
+        }
         this.painter.start();
     }
 
     setStatus(text) {
         this.status = text;
-        if (this.statusNode) this.statusNode.textContent = this.preview ? "Preview active for 20 seconds, including Settings." : text;
+        const label = this.preview ? "Preview active for 20 seconds, including Settings." : text;
+        if (this.statusNode && this.statusNode.textContent !== label) this.statusNode.textContent = label;
     }
 
     endPreview() {
@@ -865,117 +991,81 @@ module.exports = class MusicThemeBlend {
 
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
 
-        const pixels = [];
-        const skippedPixels = [];
-
+        // Keep indices into the canvas instead of allocating an RGB array
+        // per pixel. Retain the same sample order, weights and tie-breaking.
+        const pixels = new Uint32Array(data.length / 4);
+        const scores = new Float64Array(pixels.length);
+        let count = 0, fallback = 0;
         for (let i = 0; i < data.length; i += 4) {
-            const a = data[i + 3];
-            if (a < 125) continue;
-
-            const r = data[i];
-            const g = data[i + 1];
-            const b = data[i + 2];
-
-            const [, s, l] = this.rgbToHsl(r, g, b);
-
-            const lowSaturation = s < 25;
-            const badLightness = l < 15 || l > 85;
-
-            if (lowSaturation || badLightness) {
-                skippedPixels.push([r, g, b]);
-                continue;
-            }
-
-            pixels.push([r, g, b]);
+            if (data[i + 3] < 125) continue;
+            const [, saturation, lightness] = this.rgbToHsl(data[i], data[i + 1], data[i + 2]);
+            const usable = saturation >= 25 && lightness >= 15 && lightness <= 85;
+            // Keep grey samples only until the first usable colour arrives.
+            if (!usable && count) continue;
+            const index = usable ? count++ : fallback++;
+            pixels[index] = i;
+            scores[index] = saturation * 0.7 + lightness * 0.3;
         }
+        count ||= fallback;
+        if (!count) throw new Error("No usable pixels");
 
-        if (!pixels.length && skippedPixels.length) {
-            pixels.push(...skippedPixels);
+        const centres = new Float64Array(k * 3);
+        const sums = new Float64Array(k * 3);
+        const sizes = new Uint32Array(k);
+        const assignments = new Uint32Array(count);
+        for (let j = 0; j < k; j++) {
+            const offset = pixels[Math.floor((j + 0.5) * count / k)];
+            centres[j * 3] = data[offset];
+            centres[j * 3 + 1] = data[offset + 1];
+            centres[j * 3 + 2] = data[offset + 2];
         }
-
-        if (!pixels.length) {
-            throw new Error("No usable pixels");
-        }
-
-        const centroids = [];
-        for (let i = 0; i < k; i++) {
-            centroids.push(pixels[Math.floor((i + 0.5) * pixels.length / k)].slice());
-        }
-
-        const assignments = new Array(pixels.length);
-
         for (let iter = 0; iter < maxIterations; iter++) {
-
-            for (let i = 0; i < pixels.length; i++) {
-
-                let best = 0;
-                let minDist = Infinity;
-
-                for (let j = 0; j < k; j++) {
-                    const dr = pixels[i][0] - centroids[j][0];
-                    const dg = pixels[i][1] - centroids[j][1];
-                    const db = pixels[i][2] - centroids[j][2];
-
-                    const dist = dr*dr + dg*dg + db*db;
-
-                    if (dist < minDist) {
-                        minDist = dist;
-                        best = j;
+            sizes.fill(0);
+            sums.fill(0);
+            let changed = false;
+            for (let i = 0; i < count; i++) {
+                const offset = pixels[i];
+                const r = data[offset], g = data[offset + 1], b = data[offset + 2];
+                let nearest = 0, distance = Infinity;
+                for (let c = 0; c < centres.length; c += 3) {
+                    const dr = r - centres[c], dg = g - centres[c + 1], db = b - centres[c + 2];
+                    const d = dr*dr + dg*dg + db*db;
+                    if (d < distance) {
+                        distance = d;
+                        nearest = c;
                     }
                 }
-
-                assignments[i] = best;
+                const cluster = nearest / 3;
+                if (assignments[i] !== cluster) changed = true;
+                assignments[i] = cluster;
+                sums[nearest] += r;
+                sums[nearest + 1] += g;
+                sums[nearest + 2] += b;
+                sizes[cluster]++;
             }
-
-            const sums = Array.from({ length: k }, () => [0,0,0,0]);
-
-            for (let i = 0; i < pixels.length; i++) {
-                const c = assignments[i];
-                sums[c][0] += pixels[i][0];
-                sums[c][1] += pixels[i][1];
-                sums[c][2] += pixels[i][2];
-                sums[c][3]++;
-            }
-
+            // Once membership repeats, every later iteration is identical.
+            if (iter > 0 && !changed) break;
             for (let j = 0; j < k; j++) {
-                if (!sums[j][3]) continue;
-                centroids[j][0] = sums[j][0] / sums[j][3];
-                centroids[j][1] = sums[j][1] / sums[j][3];
-                centroids[j][2] = sums[j][2] / sums[j][3];
+                if (!sizes[j]) continue;
+                const c = j * 3;
+                centres[c] = sums[c] / sizes[j];
+                centres[c + 1] = sums[c + 1] / sizes[j];
+                centres[c + 2] = sums[c + 2] / sizes[j];
             }
         }
 
-        const clusterStats = Array.from({ length: k }, () => ({
-            count: 0,
-            score: 0
-        }));
-
-        for (let i = 0; i < pixels.length; i++) {
-            const c = assignments[i];
-            const [, s, l] = this.rgbToHsl(...pixels[i]);
-
-            clusterStats[c].count++;
-            clusterStats[c].score += s * 0.7 + l * 0.3;
-        }
-
-        let bestCluster = 0;
-        let bestValue = -Infinity;
-
+        const totals = new Float64Array(k);
+        for (let i = 0; i < count; i++) totals[assignments[i]] += scores[i];
+        let best = 0, bestValue = -Infinity;
         for (let j = 0; j < k; j++) {
-            if (!clusterStats[j].count) continue;
-
-            const weighted =
-                (clusterStats[j].score / clusterStats[j].count) *
-                Math.log(clusterStats[j].count);
-
+            if (!sizes[j]) continue;
+            const weighted = (totals[j] / sizes[j]) * Math.log(sizes[j]);
             if (weighted > bestValue) {
                 bestValue = weighted;
-                bestCluster = j;
+                best = j * 3;
             }
         }
-
-        const [r, g, b] = centroids[bestCluster].map(v => Math.round(v));
-        return [r, g, b];
+        return [Math.round(centres[best]), Math.round(centres[best + 1]), Math.round(centres[best + 2])];
     }
 
     rgbToHsl(r, g, b) {
