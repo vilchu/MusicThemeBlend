@@ -2,7 +2,7 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Lightweight CSS colouring with adjustable strength.
- * @version 1.5.8
+ * @version 1.5.12
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -175,6 +175,7 @@ function paletteCSS(wash, colour, light, strength) {
     return [
         ":root {",
         "  --mt-paint-full: " + wash + ";",
+        "  --mt-guide-ink: " + colour(0, light ? 72 : 35, 100) + ";",
         "  --mt-paint-soft: linear-gradient(" + soft + "," + soft + ");",
         "  --mt-profile-tint: " + colour(0, light ? 58 : 66, strength * 0.20) + ";",
         "  --mt-tip-fill: " + tooltipFill(colour, light, strength) + ";",
@@ -183,7 +184,7 @@ function paletteCSS(wash, colour, light, strength) {
 }
 
 // Use the exact class names and inherited colour settings from Smaller
-// Fixes. There are no relational selectors or per-message paint rules.
+// Fixes. There are no per-message paint rules.
 // Capture the underlying variables on :root before overriding them one
 // level down, so a change of album cannot compound the previous colour.
 function leanPalette(colour, light, strength) {
@@ -229,12 +230,22 @@ const componentDetailsCSS = [
 
     // SmallerFixes overlays messages with the header. Rebuild the sidebar stack
     // over a solid fallback, keeping the gradient aligned to the window.
-    "#app-mount .title_z_gUBg, #app-mount .subtitleContainer_z_gUBg > .container_ybUK7Z {",
+    // Server Guide, Members, Channels & Roles and Boosts may mount their
+    // toolbar outside the floating chat subtitle. Use one fixed paint stack.
+    // Paint the list shell once. Discord's opaque server and private-channel
+    // panels otherwise hide the palette when SmallerFixes is disabled.
+    "#app-mount .sidebarList_pog62O :is(.container_H5ozaj,.privateChannels_u88IQl,.scroller_Bce46W) { background:transparent!important; }",
+    "#app-mount :is(.sidebarList_pog62O,.title_z_gUBg,.subtitleContainer_z_gUBg > .container_ybUK7Z,",
+    "  .page_pog62O .container_ybUK7Z.themed_ybUK7Z,.chat_z_gUBg > .container_ybUK7Z,",
+    "  .container_MG-lb3 .container_ybUK7Z,.title_MG-lb3,.header_xTP3zy,",
+    "  .container_xTP3zy .container_ybUK7Z,.toolbar_rhYbEd,.container_rhYbEd .container_ybUK7Z) {",
     "  --mt-side-shade:linear-gradient(rgb(0 0 0 / 12%),rgb(0 0 0 / 12%));",
     "  background:var(--mt-side-shade),linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint)),",
     "    var(--mt-side-shade),var(--mt-header-backdrop),var(--mt-tip-fill)!important;",
     "  background-attachment:fixed!important; background-size:cover!important; background-position:0 0!important;",
     "}",
+
+    "#app-mount .headerBarInner_MG-lb3::after { background:none!important; }",
 
     // Picker lists and their sticky headers share a colour token. Keeping it
     // local avoids tinting emoji, sound buttons, GIFs or the selected tab.
@@ -263,6 +274,121 @@ const componentDetailsCSS = [
     "#app-mount .popover_81IzEA { background-color:var(--mt-tip-fill)!important; }",
     "#app-mount .caretIcon_81IzEA .caretFill_81IzEA { fill:var(--mt-tip-fill)!important; }"
 ].join("\n");
+
+// Server pages have their own backgrounds, independent of chat and Settings.
+// Keep Discord's fixed gradient layers and their position below the tint.
+const serverSurfacesCSS = `
+/* Shop search can mount a listbox inside the popup. Paint the opaque
+   shell once and leave the active suggestion's own highlight visible. */
+:is(#app-mount,body) .suggestions_AV6l5m {
+    background:var(--mt-tip-fill) !important;
+}
+:is(#app-mount,body) .suggestions_AV6l5m :is(.suggestionsList_AV6l5m,
+    [role=listbox],.suggestionsHeader_AV6l5m) {
+    background:transparent !important;
+}
+:is(#app-mount,body) .suggestions_AV6l5m .suggestion_AV6l5m:is(:hover,:active,[aria-selected=true]) {
+    background-color:var(--background-mod-subtle,var(--interactive-background-hover)) !important;
+}
+
+/* The page fill must not overwrite the header on Channels & Roles. */
+#app-mount :is(.container_xTP3zy,.pageBody_fTKmdS,.emptyPage_pHGfKY,
+    .container_MG-lb3,.background_MG-lb3,.scroller_jkJlMe) {
+    background:var(--mt-paint-full),var(--background-gradient-chat,var(--background-base-lower)) !important;
+}
+#app-mount :is(.container_rhYbEd,.contentContainer_rhYbEd) {
+    background:var(--mt-paint-full),var(--background-gradient-lowest,var(--background-base-lower)) !important;
+}
+#app-mount .sidebarContainer_rhYbEd {
+    background:var(--mt-paint-soft),var(--background-gradient-lower,var(--background-base-lower)) !important;
+}
+
+/* The rail's inner tree was painting over the album colour. Keep one
+   full-height paint layer, including the space below the last folder. */
+#app-mount .guilds_pog62O.wrapper_5dqHTG {
+    background:linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint)),
+        rgb(0 0 0 / 12%) !important;
+    mask-image:none !important;
+}
+#app-mount .guilds_pog62O :is(.tree_5dqHTG,.itemsContainer_5dqHTG,.scroller_5dqHTG) {
+    background:transparent !important;
+}
+#app-mount .guilds_pog62O .bottomRailNotifCenterButton_5dqHTG::before {
+    background:none !important;
+}
+#app-mount .guilds_pog62O :is(.circleIconButton_g8YUxD,.circleIconButton_1czW-w,
+    .childWrapper_JJ-hgR):not(:hover,.selected_g8YUxD,.selected_JJ-hgR *) {
+    background-image:var(--mt-paint-full) !important;
+}
+
+/* Server Guide resource rows and the server summary have independent fills.
+   Mix the summary's own surface tokens so its banner and logo stay intact. */
+#app-mount :is(.row_Qo6EL-,.emptyContainer_Qo6EL-,.sidebarCardWrapper_MG-lb3,
+    .action_THKl7E,.resourceChannel_MG-lb3) {
+    background-image:var(--mt-paint-full) !important;
+    box-shadow:none !important;
+}
+#app-mount .container_MG-lb3 {
+    --mt-guide-base:var(--background-base-low,var(--mt-tip-fill));
+    --mt-guide-high:var(--background-surface-high,var(--mt-tip-fill));
+    --mt-guide-higher:var(--background-surface-higher,var(--mt-tip-fill));
+}
+#app-mount .sidebar_MG-lb3 {
+    --background-base-low:color-mix(in srgb,var(--mt-guide-ink) var(--mt-card-strength),var(--mt-guide-base)) !important;
+    --background-surface-high:color-mix(in srgb,var(--mt-guide-ink) var(--mt-card-strength),var(--mt-guide-high)) !important;
+    --background-surface-higher:color-mix(in srgb,var(--mt-guide-ink) var(--mt-card-strength),var(--mt-guide-higher)) !important;
+}
+#app-mount .sidebar_MG-lb3 :is(.guildInviteContainer_fknPy8,.sidebarCard_MG-lb3) {
+    background-color:var(--background-surface-higher) !important;
+    box-shadow:none !important;
+}
+
+/* Members can reuse the chat shell without mounting chatContent. Restrict
+   this fallback to the table view so ordinary channels keep their colour. */
+#app-mount :is(.chat_z_gUBg,.container_z8gbfs):has(.mainTableContainer_-blG2T,.mainTableContainer_mg3aTC,.movedTable_mg3aTC) {
+    background:var(--mt-paint-full),var(--background-gradient-chat,var(--background-base-lower)) !important;
+}
+#app-mount :is(.movedTable_mg3aTC,.noResultsContainer_mg3aTC,
+    .otherRoles_DC2Jmc,.otherRoles_U5Umrb,.button_DC2Jmc:not(:hover,:active)) {
+    background-image:var(--mt-paint-full) !important;
+}
+
+/* Use a uniform colour across each group of adjacent channel rows. */
+#app-mount .channelRow_kU9idL {
+    background-image:linear-gradient(var(--mt-frame),var(--mt-frame)) !important;
+}
+#app-mount :is(.prompt_pHGfKY,.profileCard_pHGfKY,.container_POHM-Y,
+    .mainCard_BkGrJJ,.container_x1LvFB,.container_SOY5H6,
+    .wrapper_ST_Y69,.searchBar_i16Ad0) {
+    background-image:var(--mt-paint-full) !important;
+    box-shadow:none !important;
+}
+/* Retain native checked borders, check marks, hover fills and boost progress. */
+#app-mount .prompt_pHGfKY .optionButtonWrapper_87WSWY:not(.selected_87WSWY,[aria-checked=true]),
+#app-mount :is(.contentPreview_x1LvFB,.textContentFooter_x1LvFB,.matchingPostsRow_BkGrJJ,
+    .header_BkGrJJ,.container_hbPaoT,.descriptionContainer_hbPaoT) {
+    background-image:var(--mt-paint-soft) !important;
+}
+#app-mount .levelsShadow_rhYbEd { box-shadow:none !important; }
+
+/* Upcoming and live events can use a separate outer notice for the shadow. */
+#app-mount :is(.card__wH91U,.channelNotice_hVh8FI,.sidebarList_pog62O .notice_Pf1o2k,
+    .sidebarList_pog62O .noticeWrapper_Vg2yW0 > [class^="card_"],
+    .sidebarList_pog62O .channelNotice_jOZ0iO,.sidebarList_pog62O .container_jOZ0iO) {
+    background-image:var(--mt-paint-full) !important;
+    box-shadow:none !important;
+}
+#app-mount :is(.sidebarList_pog62O .noticeWrapper_Vg2yW0,.sidebarList_pog62O .noticeWrapper_Vg2yW0 > div,
+    .sidebarList_pog62O .notice_Pf1o2k,.card__wH91U,.channelNotice_hVh8FI) {
+    box-shadow:none !important;
+    filter:none !important;
+}
+#app-mount :is(.sidebarList_pog62O .noticeWrapper_Vg2yW0,.sidebarList_pog62O .notice_Pf1o2k,
+    .card__wH91U,.channelNotice_hVh8FI)::after {
+    box-shadow:none !important;
+    background-image:none !important;
+}
+`;
 
 // Settings reuses the same surface colours for cards, lists, headers and
 // previews. Save their native values on the window, then tint just its
@@ -302,13 +428,14 @@ function leanLayoutCSS(light) {
     const win = ":is(.modalContentInner__F9ieB,[class^='standardSidebarView_'])";
     const profile = ":is(.user-profile-default,.user-profile-popout,.user-profile-modal,.user-profile-modal-v2,.user-profile-sidebar)";
     const normal = ":not(.custom-user-profile-theme,.custom-user-profile-theme *,.user-profile-themed,.user-profile-themed *,.user-profile-custom,.user-profile-custom *)";
-    const panels = [".chatContent_z_gUBg",".sidebarList_pog62O",".guilds_pog62O",".members_86es0b",
-        ".bar_3zSH5d",".applicationStore_6U3jXZ","[class^='peopleColumn_']",
+    const panels = [".chatContent_z_gUBg",".guilds_pog62O",".members_86es0b",
+        ".container_BkGrJJ",".bar_3zSH5d",".applicationStore_6U3jXZ","[class^='peopleColumn_']",
         "[class^='nowPlayingColumn_']","[class^='friendsEmpty_']","[class^='shop_']"];
     const list = ":is(aside,nav,[class^='settingsSidebar_'],[class^='sidebarRegion_'],[class^='sidebar_'])";
     return [
         "#app-mount :is(" + panels.join(",") + ") { background-image:linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint))!important; }",
         settingsCardsCSS(win, light),
+        serverSurfacesCSS,
         // The modal keeps its own solid canvas and the outer scrim stays native.
         "#app-mount " + win + ",.mt-blend-settings { background:var(--mt-paint-full)," + canvas + "!important; }",
         "#app-mount " + win + " :is([class^='contentRegion_'],[class^='contentRegionScroller_'],[class^='settingsContent_'],[class^='settingsHeader_'],[class^='settingsPage_'],[class^='contentColumn_'],[class^='sidebarRegionScroller_']) { background:transparent!important; }",
@@ -320,7 +447,7 @@ function leanLayoutCSS(light) {
         "#app-mount " + win + " " + list + " :is([class^='scroller_'],[class^='searchContainer_'],[class^='sidebarHeader_'])::before,",
         "#app-mount " + win + " " + list + " :is([class^='scroller_'],[class^='searchContainer_'],[class^='sidebarHeader_'])::after { background:transparent!important;box-shadow:none!important; }",
         // Smaller Fixes menus already use the tinted --popout-color.
-        "#app-mount :is([role=menu],[role=listbox],[popover],.bd-modal-root,[class^='emojiPicker_'],[class^='messagesPopoutWrap_'],[class^='autocomplete_'],[class^='expressionPicker_'],[class^='searchResultsWrap_']):not(.menu_M3qk4j,button,[role=button]) { background-image:var(--mt-paint-soft)!important; }",
+        "#app-mount :is([role=menu],[role=listbox]:where(:not(.suggestions_AV6l5m,.suggestions_AV6l5m *)),[popover],.bd-modal-root,[class^='emojiPicker_'],[class^='messagesPopoutWrap_'],[class^='autocomplete_'],[class^='expressionPicker_'],[class^='searchResultsWrap_']):not(.menu_M3qk4j,button,[role=button]) { background-image:var(--mt-paint-soft)!important; }",
         // The filters dropdown needs an opaque base even in a translucent custom theme.
         ":is(#app-mount,body) .container_cbVzxY.container_cbVzxY { background:var(--mt-paint-full)," + canvas + "!important; }",
         // Discord and ManaProfile share these tokens for badges, activities, roles,
