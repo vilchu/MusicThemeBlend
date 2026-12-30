@@ -2,7 +2,7 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Lightweight CSS colouring with adjustable strength.
- * @version 1.5.7
+ * @version 1.5.8
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -264,6 +264,37 @@ const componentDetailsCSS = [
     "#app-mount .caretIcon_81IzEA .caretFill_81IzEA { fill:var(--mt-tip-fill)!important; }"
 ].join("\n");
 
+// Settings reuses the same surface colours for cards, lists, headers and
+// previews. Save their native values on the window, then tint just its
+// content pane. Keep the sidebar, controls and profile themes independent.
+function settingsCardsCSS(win, light) {
+    const pane = "#app-mount " + win + " :is(.content_3Rvb29,.contentBody_3Rvb29,.contentRegion_jnk11m)";
+    const surfaces = [
+        ["background-base-lowest", 18, 83],
+        ["background-base-lower", 23, 80],
+        ["background-base-low", 30, 75],
+        ["background-surface-high", 43, 66],
+        ["background-surface-higher", 49, 61],
+        ["background-surface-highest", 55, 56],
+        ["card-background-default", 43, 66]
+    ];
+    const saved = [], tinted = [], restored = [];
+    for (const [name, darkTone, lightTone] of surfaces) {
+        const original = "var(--mt-native-" + name + ")";
+        const tone = light ? lightTone : darkTone;
+        saved.push("--mt-native-" + name + ":var(--" + name + ");");
+        tinted.push("--" + name + ":color-mix(in srgb,hsl(var(--mt-card-hs) " +
+            tone + "%) var(--mt-card-strength)," + original + ")!important;");
+        restored.push("--" + name + ":" + original + ";");
+    }
+    return [
+        "#app-mount " + win + " {" + saved.join("") + "}",
+        pane + " {" + tinted.join("") + "}",
+        pane + " :where(.bd-button,[class^='button_'],[class*=' button_'],[role=switch],[role=slider]," +
+            ".user-profile-popout,.user-profile-modal-v2,.custom-user-profile-theme) {" + restored.join("") + "}"
+    ].join("\n");
+}
+
 function leanLayoutCSS(light) {
     const canvas = light ? "#f5f5f7" : "#131320";
     const divider = light ? "6%" : "13%";
@@ -277,6 +308,7 @@ function leanLayoutCSS(light) {
     const list = ":is(aside,nav,[class^='settingsSidebar_'],[class^='sidebarRegion_'],[class^='sidebar_'])";
     return [
         "#app-mount :is(" + panels.join(",") + ") { background-image:linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint))!important; }",
+        settingsCardsCSS(win, light),
         // The modal keeps its own solid canvas and the outer scrim stays native.
         "#app-mount " + win + ",.mt-blend-settings { background:var(--mt-paint-full)," + canvas + "!important; }",
         "#app-mount " + win + " :is([class^='contentRegion_'],[class^='contentRegionScroller_'],[class^='settingsContent_'],[class^='settingsHeader_'],[class^='settingsPage_'],[class^='contentColumn_'],[class^='sidebarRegionScroller_']) { background:transparent!important; }",
@@ -503,6 +535,7 @@ module.exports = class MusicThemeBlend {
         const tint = colour(0, light ? 73 : tone, panelAlpha);
         const palette = [
             "#app-mount { --mt-blend-tint: " + tint + "; --mt-frame: " + frame + "; }",
+            "#app-mount { --mt-card-hs:" + hue + " " + sat + "%; --mt-card-strength:" + alpha + "%; }",
             ...this.backdrop.rules, paletteCSS(wash, colour, light, alpha), leanPalette(colour, light, alpha)
         ];
         BdApi.DOM.addStyle(PALETTE, palette.join("\n"));
