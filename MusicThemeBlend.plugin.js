@@ -2,7 +2,7 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Tints the Settings window and tooltips while preserving the backdrop and buttons.
- * @version 1.4.0
+ * @version 1.4.1
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -195,6 +195,87 @@ const settingsDetail = ["nav", "aside", part("settingsSidebar"), part("sidebarRe
     "input","textarea","select",'[role="textbox"]','[role="searchbox"]',
     ...["card","searchBar","input","searchBox","searchContainer","field","accountInfo","itemCard"].map(part)].join(",");
 
+// Discord can render a mutuals panel as a button, or put its fill on
+// a wrapper inside one. Keep the general button exclusion for actions.
+const profileScope = [
+    ".user-profile-popout", ".user-profile-modal", ".user-profile-sidebar",
+    ".user-profile-default", ".user-profile-popout-container", ".user-profile",
+    ...["userProfileOuter","userProfileInner","userProfileModal","userPopoutOuter",
+        "userPopoutInner","userProfileSidebar","profileBody","userProfile","profilePanel",
+        "profilePopout","profileCard","userProfilePopout","userPopout"].map(part)
+].join(",");
+const customProfile = [".user-profile-themed", ".user-profile-custom",
+    part("userProfileOuterThemed"), part("userProfileInnerThemed"), part("profileThemed")].join(",");
+const mutualHint = '[class*="mutual" i],[data-list-item-id*="mutual" i],[aria-label*="mutual" i]';
+const cardHint = ["section","sectionContainer","profileSection","profileCard","card","row",
+    "connectedAccount","gameCollection","userBadges","badgesContainer"].map(part).join(",");
+const profileCandidate = [mutualHint, cardHint, "button", '[role="button"]',
+    '[role="button"] > div', "button > div", part("container"), part("wrapper"),
+    part("clickable"), part("sectionItem"), part("listItem"), part("panel")].join(",");
+
+function profilePanel(el, context) {
+    if (!el.matches(profileCandidate) || !el.closest(profileScope) || el.closest(customProfile)) return false;
+    const style = getComputedStyle(el);
+    if (style.backgroundImage !== "none" || style.maskImage !== "none" ||
+        style.display === "none" || style.backgroundColor === "rgba(0, 0, 0, 0)") return false;
+    // Replace solid neutral fills only. Leave art, accents, chips and
+    // existing translucent panels alone.
+    const [r,g,b,a] = sampleColour(style.backgroundColor, context);
+    if (a < 0.65 || Math.max(r,g,b) - Math.min(r,g,b) > 40) return false;
+    const control = el.closest('button,[role="button"]');
+    const row = control || el;
+    if (el.offsetWidth < 128 || el.offsetHeight < 30 || el.offsetHeight > 180) return false;
+    if (row.querySelector("input,textarea,button,[role=button]")) return false;
+    if (row.matches(mutualHint) || el.matches(mutualHint) || row.querySelector(mutualHint)) return true;
+    // Some releases give both cards generic class names. Check only a
+    // short UI label inside the profile, never chat messages.
+    const label = Array.from(row.childNodes, node => node.textContent).join(" ");
+    if (/^\s*(?:\d+\s*)?mutual\s+(?:friends?|servers?|guilds?)\b/i.test(label)) return true;
+    if (control && (control.matches("button") || !row.matches(cardHint))) return false;
+    return el.matches(cardHint) && parseFloat(style.borderTopLeftRadius) >= 4;
+}
+
+function profileRules(colour, light, strength) {
+    // Let the tinted profile show through, like the existing translucent
+    // cards. Keep a distinct hover fill without colouring the icons.
+    const tint = colour(0, light ? 58 : 66, strength * 0.20);
+    const overlay = "linear-gradient(" + tint + ", " + tint + "), ";
+    const prefix = ':is(#app-mount,body) [data-mtb-coat="profile"][data-mtb-coat]';
+    const ink = light ? "0 0 0" : "255 255 255";
+    return [prefix + " { background: " + overlay + "rgb(" + ink + " / 8%) !important; }",
+        prefix + ":is(:hover,:focus-visible) { background: " + overlay + "rgb(" + ink + " / 13%) !important; }"
+    ].join("\n");
+}
+
+// Remove the scroll-edge shading in Settings navigation. CSS covers
+// effects that only appear after the first scroll, without a scroll handler.
+function sidebarEdgeRules(root) {
+    const nav = root + " :is(nav, aside, " + [
+        "settingsSidebar","sidebarRegion","sidebarRegionScroller","navSidebar",
+        "sidebar","sidebarContainer","sidebarScroller","settingsNav","navigation","sublist"
+    ].map(part).join(",") + ', [data-list-id="user-settings"])';
+    const edge = ':is([class*="shadow" i], [class*="gradient" i], [class*="fade" i], ' +
+        '[class*="scrollEdge" i], [class*="scrollOverlay" i])';
+    const scroll = ":is(" + ["scroller","scrollerBase","scrollContainer","scrollerWrap",
+        "sidebarScroller","listScroller","scrollable","sidebarHeader","searchBar","searchContainer",
+        "searchBarContainer","searchWrapper","stickyHeader","header"].map(part).join(",") + ")";
+    const underNav = nav + " :is(" + scroll + ", " + edge + ", :has(.sublist_cR4ic2))";
+    // The Settings search bar and list may share an unnamed wrapper.
+    const wrap = root + " :is(div,section):has(.sublist_cR4ic2):not(" + settingsWindow + ")";
+    const decoration = " { background-image: none !important; box-shadow: none !important; mask-image: none !important; }";
+    const clear = " { background: transparent !important; box-shadow: none !important; filter: none !important; mask-image: none !important; }";
+    const search = wrap + " > :is(div,header):has(input):not(:has(.sublist_cR4ic2))";
+    const base = ":is(" + nav + ", " + underNav + ", " + wrap + ", " + search + ")" + outsideButtons;
+    return [
+        base + decoration,
+        base + "::before, " + base + "::after" + clear,
+        nav + " " + edge + ":empty" + outsideButtons + ",",
+        wrap + " > " + edge + ":empty" + outsideButtons + ",",
+        search + " > " + edge + ":empty" + outsideButtons + ",",
+        nav + " :is(" + edge + ", " + scroll + ") > div:empty:not([class*='divider' i])" + outsideButtons + clear
+    ].join("\n");
+}
+
 function inSettings(el) {
     const shell = el.closest(settingsWindow);
     if (!shell) return false;
@@ -215,6 +296,7 @@ function settingsCSS(wash, light) {
     const nav = [part("sidebarRegion"), part("settingsSidebar"), part("navSidebar"), part("sidebar") + ":has(.sublist_cR4ic2)", 'aside:has(.sublist_cR4ic2)'];
     const divider = "rgb(0 0 0 / " + (light ? "6%" : "13%") + ")";
     return [
+        sidebarEdgeRules(root),
         ":is(#app-mount, body) " + settingsHost + outsideButtons + " { background: transparent !important; }",
         // Only dim the area outside the card. Do not blur it or recolour
         // the scrim. Native backdrop layers remain in place.
@@ -378,6 +460,9 @@ class SurfacePainter {
             for (const m of records) {
                 if (m.type === "childList") {
                     if (m.target instanceof HTMLElement && m.target.matches(tipBox)) this.changed.add(m.target);
+                    // Counts and labels may arrive after the card is mounted.
+                    if (m.target instanceof HTMLElement && m.target.matches(profileCandidate) &&
+                        m.target.closest(profileScope)) this.changed.add(m.target);
                     for (const node of m.addedNodes) {
                         if (!(node instanceof HTMLElement)) continue;
                         this.roots.add(node);
@@ -468,7 +553,12 @@ class SurfacePainter {
         const paints = [];
         for (const el of batch) {
             if (!el.isConnected || el === document.body || el.matches(MEDIA) ||
-                el.matches(EXISTING) || el.closest(buttonScope + ",[data-mtb-skip]")) continue;
+                el.matches(EXISTING) || el.closest("[data-mtb-skip]")) continue;
+            if (profilePanel(el, this.context)) {
+                paints.push([el, PAINT, "profile"]);
+                continue;
+            }
+            if (el.closest(buttonScope)) continue;
             const bubble = el.matches(tipBox);
             if (bubble || el.matches(tipPointer)) {
                 if (bubble) markTipSvg(el);
@@ -693,6 +783,7 @@ module.exports = class MusicThemeBlend {
             ...backdrop.rules,
             surfaceRules(wash, colour, light, alpha),
             settingsCSS(wash, light),
+            profileRules(colour, light, alpha),
             tooltipCSS(colour, light, alpha),
             "#app-mount :is(" + surfaces + ")" + outsideButtons + " {",
             "  box-shadow: inset 0 0 0 100vmax var(--mt-blend-tint) !important;",
