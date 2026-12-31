@@ -2,7 +2,7 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Lightweight CSS colouring with adjustable strength.
- * @version 1.5.29
+ * @version 1.5.31
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -208,6 +208,10 @@ function leanPalette(colour, light, strength) {
 // Discord uses distinct classes for the card and the full-screen backdrop.
 // Keep these rules static across song changes, including in CSS-only mode.
 const componentDetailsCSS = [
+    // The pinned forum toolbar sits over scrolling messages. Give both states a solid base.
+    "#app-mount .container_HeWz1C, #app-mount .header_HeWz1C { background:var(--mt-paint-soft),var(--mt-tip-fill)!important; }",
+    // Private-channel welcome. Keep Discord's role dot, border and hover tint.
+    "#app-mount .container_w6h4R2 .role_p3g15p { --background-base-low:var(--mt-tip-fill); }",
     // Quest title and reward strip. The player supplies its own black video surface.
     "#app-mount .modalContent_hFq1lM { background:var(--mt-paint-full),var(--mt-tip-fill)!important; }",
     // Native account and composer surfaces. Keep specificity below the
@@ -277,7 +281,7 @@ const componentDetailsCSS = [
     " .scroller_NbMTpy,.popoutContainer_f4FLXc,.popout_cCA_BL,.popoutHeaderContainer_cCA_BL,",
     " .attachPopout_7TM4SO,.mediaMosaicAltTextPopout_j9Vvzj,.keyboardShortcutsModal_jCEr5v,",
     // Other native cards with their own solid fill.
-    " .container_HeWz1C,.header_HeWz1C,.guildSection_Gl3WZ2,",
+    " .guildSection_Gl3WZ2,",
     " .channelList__YOXq0,.header__YOXq0,.forumPost_MbQa-U,.mainPageScroller_IRnLy8",
     "):not(:where(button,[role=button],[role=switch],.bd-button)) { background-image:var(--mt-paint-soft)!important; }",
     "#app-mount .popover_81IzEA { background-color:var(--mt-tip-fill)!important; }",
