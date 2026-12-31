@@ -2,7 +2,7 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Lightweight CSS colouring with adjustable strength.
- * @version 1.5.12
+ * @version 1.5.29
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -78,13 +78,13 @@ function coverSources(a) {
     const type = Number(a?.type);
     if (type === 2 && a?.name === "Spotify") return [artwork(a)].filter(Boolean);
     if (![0, 2, 3].includes(type)) return null;
-    const links = activityLinks(a);
+    const links = /^youtube$/i.test(a.name || "") ? activityLinks(a) : null;
     const music = /^youtube\s*music(?: desktop(?: app)?)?$/i.test(a.name || "") ||
         String(a.application_id ?? a.applicationId) === "1143202598460076053" ||
         (/^youtube$/i.test(a.name || "") && links.some(s => /^https:\/\/music\.youtube\.com\//i.test(s)));
     if (!music) return null;
     const image = artwork(a);
-    const id = videoId(a, image, links);
+    const id = videoId(a, image, links || activityLinks(a));
     const thumbnail = id && "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
     const logo = image && /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/app-assets\//i.test(image);
     // Keep normal album artwork first. Skip fixed application logos entirely.
@@ -208,8 +208,16 @@ function leanPalette(colour, light, strength) {
 // Discord uses distinct classes for the card and the full-screen backdrop.
 // Keep these rules static across song changes, including in CSS-only mode.
 const componentDetailsCSS = [
+    // Quest title and reward strip. The player supplies its own black video surface.
+    "#app-mount .modalContent_hFq1lM { background:var(--mt-paint-full),var(--mt-tip-fill)!important; }",
+    // Native account and composer surfaces. Keep specificity below the
+    // SmallerFixes split composer and its separate voice and account styles.
+    ":where(#app-mount) :is(.panels_pog62O,.channelTextArea_z_gUBg,.channelTextArea_SY_P2T) { background:var(--mt-paint-full),var(--mt-tip-fill)!important; }",
+    ":where(#app-mount :is(.channelTextArea_z_gUBg,.channelTextArea_SY_P2T)) .scrollableContainer_2x8-Qn { background:transparent!important; }",
+    ":where(#app-mount .panels_pog62O) :is(.container_9U6LUN,.activityPanel_pog62O) { background:var(--mt-paint-soft)!important; }",
+
     // Join a Server and standard dialog cards. Leave the outer layer and controls alone.
-    ":is(#app-mount,body) :is(.container_dvN-MP,.root__KoJTP,.footer__KoJTP,.modal_sg1OPw):not(.user-profile-modal,.user-profile-themed) { background-image:var(--mt-paint-full)!important; }",
+    ":is(#app-mount,body) :is(.container_dvN-MP,.root__KoJTP,.footer__KoJTP,.modal_sg1OPw):not(.user-profile-modal,.user-profile-themed,.user-profile-modal-v2,.carouselModal_7QK1F9,.root_ZhNJfE,:has(.carouselModal_7QK1F9,.profileContentColumns_s3DB6Y)) { background-image:var(--mt-paint-full)!important; }",
 
     // The Settings panel and title bar sit inside an extra layout wrapper.
     // Let both show the same opaque gradient as the rest of the window.
@@ -235,7 +243,8 @@ const componentDetailsCSS = [
     // Paint the list shell once. Discord's opaque server and private-channel
     // panels otherwise hide the palette when SmallerFixes is disabled.
     "#app-mount .sidebarList_pog62O :is(.container_H5ozaj,.privateChannels_u88IQl,.scroller_Bce46W) { background:transparent!important; }",
-    "#app-mount :is(.sidebarList_pog62O,.title_z_gUBg,.subtitleContainer_z_gUBg > .container_ybUK7Z,",
+    // Discover has its own opaque panel. Keep its header and navigation states intact.
+    "#app-mount :is(.sidebarList_pog62O,.container_GQJi50,.page_4Qm5zV,.shopScroll_4Qm5zV,.title_z_gUBg,.subtitleContainer_z_gUBg > .container_ybUK7Z,",
     "  .page_pog62O .container_ybUK7Z.themed_ybUK7Z,.chat_z_gUBg > .container_ybUK7Z,",
     "  .container_MG-lb3 .container_ybUK7Z,.title_MG-lb3,.header_xTP3zy,",
     "  .container_xTP3zy .container_ybUK7Z,.toolbar_rhYbEd,.container_rhYbEd .container_ybUK7Z) {",
@@ -278,6 +287,151 @@ const componentDetailsCSS = [
 // Server pages have their own backgrounds, independent of chat and Settings.
 // Keep Discord's fixed gradient layers and their position below the tint.
 const serverSurfacesCSS = `
+/* Keep media and split profile wrappers clear of the general dialog wash. */
+#app-mount :is(.carouselModal_7QK1F9,.root_ZhNJfE),
+#app-mount :is(.root__KoJTP,.modal_sg1OPw):has(.carouselModal_7QK1F9,.profileContentColumns_s3DB6Y) {
+    background:transparent!important;
+    box-shadow:none!important;
+}
+#app-mount .backdrop_C_WHpX:has(+ .layer_C_WHpX .carouselModal_7QK1F9) {
+    background:rgb(0 0 0 / 72%)!important;
+    opacity:1!important;
+    backdrop-filter:none!important;
+}
+#app-mount .guilds_pog62O .childWrapper_JJ-hgR.childWrapperNoHoverBg_JJ-hgR {
+    background:transparent!important;
+}
+/* Forward To | Remove the scroll fade directly under Search. */
+#app-mount :is(.container_dvN-MP,[role="dialog"]):has(.search_yW5Dvc,.messageInput_yLOKc6,
+    .destinationRow_yW5Dvc,.destinationRow_dhbHaH) .bodyControls_dvN-MP::after {
+    content:none!important;
+}
+/* Scope the recipient tint reset to forwarding dialogs, not every scroller. */
+#app-mount :is([role="dialog"],.container_dvN-MP,.root__KoJTP,.modal_sg1OPw):has(
+    .messageInput_yLOKc6,.search_yW5Dvc,.destinationRow_yW5Dvc,.destinationRow_dhbHaH) {
+    :is([role="menu"],[role="listbox"],[role="list"],[role="grid"],
+        [data-list-id],.scrollerBase_JFqgFB,.content_JFqgFB,[class^="autocomplete_"]),
+    .menu_M3qk4j::before {
+        background:transparent!important;
+        box-shadow:none!important;
+    }
+    :is(.destinationRow_yW5Dvc,.destinationRow_dhbHaH,[role="option"]) {
+        background-image:none!important;
+    }
+}
+
+/* Collectibles and Orbs redemption previews. Leave artwork layers and controls alone. */
+#app-mount :is(.modalRoot_fEFP8r,.leftRail_xC7tSN,.chatPreview_5JXgdm,.nameplateRightPanePreviewContainer_5JXgdm) {
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount .leftRail_xC7tSN .leftPreviewSlot_xC7tSN::after {
+    background:linear-gradient(transparent,var(--mt-tip-fill))!important;
+}
+#app-mount .chatPreview_5JXgdm .mockInput_5JXgdm {
+    background:var(--mt-paint-soft),color-mix(in srgb,var(--mt-tip-fill) 85%,black)!important;
+}
+/* The Nitro benefits card uses white lettering even in light mode. */
+#app-mount .container_JTQ5Db {
+    background:linear-gradient(180deg,#090911,color-mix(in srgb,var(--mt-tip-fill) 48%,black))!important;
+}
+#app-mount .modalRoot_fEFP8r[data-has-footer=true] > .modalContent_fEFP8r ~ * {
+    --background-surface-high:var(--mt-tip-fill);
+    --background-surface-higher:color-mix(in srgb,var(--mt-tip-fill) 90%,var(--text-default,white));
+    --background-base-low:var(--background-surface-higher);
+    --background-base-lower:var(--mt-tip-fill);
+    --background-base-lowest:var(--mt-tip-fill);
+    background-color:var(--mt-tip-fill)!important;
+}
+
+/* Inbox tabs and Orbs wallet. Keep the active tab and reward artwork native. */
+#app-mount :is(.container_uTMZTY,.orbWalletContainer_hSuDqh) {
+    --background-surface-high:var(--mt-tip-fill);
+    --background-base-low:var(--mt-tip-fill);
+    --background-base-lower:color-mix(in srgb,var(--mt-tip-fill) 85%,black);
+    --background-base-lowest:color-mix(in srgb,var(--mt-tip-fill) 78%,black);
+    --channeltextarea-background:var(--background-base-lower);
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount .container_uTMZTY :is(.header_LSviKk,.messagesPopoutWrap_6bgemo,.messagesPopout_6bgemo) {
+    background:transparent!important;
+}
+#app-mount :is(.orbWalletFooterSection_hSuDqh,.controls_LSviKk) :is(button,[role=button]):not(:hover,:active,[aria-pressed=true],[aria-expanded=true]) {
+    background-image:var(--mt-paint-soft)!important;
+}
+
+/* Game Shop item preview. Keep the media pane and buttons native. */
+#app-mount :is(.modalContent_gtEi_P,.infoContainer_gtEi_P,.mobileHeader_gtEi_P) {
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount .infoContainerExclusive_gtEi_P.infoContainer_gtEi_P {
+    background-image:radial-gradient(154% 141% at 0 0,color-mix(in srgb,var(--background-brand) 25%,transparent),transparent),var(--mt-paint-full)!important;
+}
+#app-mount .infoBottomSection_gtEi_P {
+    background:var(--mt-paint-soft)!important;
+}
+
+/* Shop > Browse. The page and scroller share the fixed header backdrop. */
+#app-mount .filterBar_sO1rm5 {
+    background:transparent!important;
+}
+#app-mount :is(.filterOverlay_4Qm5zV,.products_CrBxko .productCardContainer_UGbKo5,
+    .inventory_4Qm5zV .productCardContainer_UGbKo5) {
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount :is(.products_CrBxko,.inventory_4Qm5zV) :is(.footerGradient_UGbKo5,.staticBundleFooterGradient_UGbKo5) {
+    --background-base-lowest:var(--mt-tip-fill);
+}
+#app-mount .theme-light :is(.products_CrBxko,.inventory_4Qm5zV) :is(.footerGradient_UGbKo5,.staticBundleFooterGradient_UGbKo5),
+.theme-light #app-mount :is(.products_CrBxko,.inventory_4Qm5zV) :is(.footerGradient_UGbKo5,.staticBundleFooterGradient_UGbKo5) {
+    background:linear-gradient(to top,var(--mt-tip-fill),transparent 90%)!important;
+}
+#app-mount .filterBar_sO1rm5 .theme_sO1rm5:not(.themeToggled_sO1rm5,[aria-pressed=true],[aria-checked=true]),
+#app-mount .controlsRightSide_4Qm5zV :is([role=combobox],button):not([aria-pressed=true],[aria-expanded=true]) {
+    background-image:var(--mt-paint-soft)!important;
+}
+
+/* Game profile > Communities. Keep server artwork and selection indicators intact. */
+#app-mount .container_WtnPzl:has(.scroller_zGFyZa) {
+    --custom-top-nav-background:color-mix(in srgb,var(--mt-tip-fill) 90%,transparent);
+}
+#app-mount :is(.card_zGFyZa,.container_ySYCnn,.skeletonCard_zGFyZa,.skeletonListItem_zGFyZa) {
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount :is(.card_zGFyZa,.container_ySYCnn):is(:hover,:focus-within) {
+    --custom-game-profile-guild-icon-border-color:color-mix(in srgb,var(--mt-tip-fill) 88%,var(--text-default,white));
+    background:var(--mt-paint-full),var(--custom-game-profile-guild-icon-border-color)!important;
+}
+#app-mount :is(.container_n6waMY,.container_u8H5i3) {
+    background:var(--mt-paint-soft),var(--mt-tip-fill)!important;
+}
+
+/* Member list Activity cards share the panel palette. Leave game art alone. */
+#app-mount .container_g7esM5 {
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount .container_g7esM5:is(:hover,.selected_g7esM5) {
+    background:var(--mt-paint-full),color-mix(in srgb,var(--mt-tip-fill) 88%,var(--text-default,white))!important;
+}
+#app-mount .container_g7esM5 .reply_g7esM5,
+#app-mount .container_g7esM5:hover .additionalParticipantBadge_g7esM5 {
+    background:var(--mt-tip-fill)!important;
+}
+
+#app-mount .members_86es0b .member_86es0b {
+    background:var(--mt-paint-soft)!important;
+}
+
+/* Colour only the two default panels. Keep custom profile art and gradients. */
+#app-mount .profileContentColumns_s3DB6Y :is(.profile_s3DB6Y,.container_y4ZEM5):not(
+    .custom-user-profile-theme,.custom-user-profile-theme *,.user-profile-themed *,
+    .user-profile-custom *) {
+    background:var(--mt-paint-full),var(--mt-tip-fill)!important;
+}
+#app-mount .profileContentColumns_s3DB6Y .container_y4ZEM5:not(
+    .custom-user-profile-theme *,.user-profile-themed *,.user-profile-custom *)::before {
+    background:transparent!important;
+}
+
 /* Shop search can mount a listbox inside the popup. Paint the opaque
    shell once and leave the active suggestion's own highlight visible. */
 :is(#app-mount,body) .suggestions_AV6l5m {
@@ -317,7 +471,7 @@ const serverSurfacesCSS = `
     background:none !important;
 }
 #app-mount .guilds_pog62O :is(.circleIconButton_g8YUxD,.circleIconButton_1czW-w,
-    .childWrapper_JJ-hgR):not(:hover,.selected_g8YUxD,.selected_JJ-hgR *) {
+    .childWrapper_JJ-hgR:not(.childWrapperNoHoverBg_JJ-hgR)):not(:hover,.selected_g8YUxD,.selected_JJ-hgR *) {
     background-image:var(--mt-paint-full) !important;
 }
 
@@ -425,13 +579,13 @@ function leanLayoutCSS(light) {
     const canvas = light ? "#f5f5f7" : "#131320";
     const divider = light ? "6%" : "13%";
     const ink = light ? "0 0 0" : "255 255 255";
-    const win = ":is(.modalContentInner__F9ieB,[class^='standardSidebarView_'])";
+    const win = ":is(.modalContentInner__F9ieB,.standardSidebarView_jnk11m)";
     const profile = ":is(.user-profile-default,.user-profile-popout,.user-profile-modal,.user-profile-modal-v2,.user-profile-sidebar)";
     const normal = ":not(.custom-user-profile-theme,.custom-user-profile-theme *,.user-profile-themed,.user-profile-themed *,.user-profile-custom,.user-profile-custom *)";
     const panels = [".chatContent_z_gUBg",".guilds_pog62O",".members_86es0b",
         ".container_BkGrJJ",".bar_3zSH5d",".applicationStore_6U3jXZ","[class^='peopleColumn_']",
         "[class^='nowPlayingColumn_']","[class^='friendsEmpty_']","[class^='shop_']"];
-    const list = ":is(aside,nav,[class^='settingsSidebar_'],[class^='sidebarRegion_'],[class^='sidebar_'])";
+    const list = ":is(aside,nav,.sidebar_cR4ic2,.sidebarRegion_jnk11m,.sidebar_jnk11m)";
     return [
         "#app-mount :is(" + panels.join(",") + ") { background-image:linear-gradient(var(--mt-blend-tint),var(--mt-blend-tint))!important; }",
         settingsCardsCSS(win, light),
@@ -456,18 +610,37 @@ function leanLayoutCSS(light) {
         "  --user-profile-overlay-background:color-mix(in srgb,var(--mt-profile-tint) 40%,rgb(" + ink + " / 12%))!important;",
         "  --user-profile-overlay-background-hover:color-mix(in srgb,var(--mt-profile-tint) 40%,rgb(" + ink + " / 22%))!important;",
         "}",
-        "#app-mount " + profile + normal + " > :is(.inner_P1YEjQ,[class^='inner_'],[class^='userProfileInner_'],[class^='userPopoutInner_'])" + normal + " { background-image:var(--mt-paint-full)!important; }",
+        "#app-mount " + profile + normal + ":not(.user-profile-modal-v2) > :is(.inner_P1YEjQ,[class^='inner_'],[class^='userProfileInner_'],[class^='userPopoutInner_'])" + normal + " { background-image:var(--mt-paint-full)!important; }",
         ":is(#app-mount,body) :is(.tooltip_3_v8qp,[role=tooltip],[class^='tooltip_']) { background:var(--mt-tip-fill)!important; }",
         ":is(#app-mount,body) :is(.tooltipPointer_3_v8qp,[class^='tooltipPointer_'],[class^='tooltipArrow_'],[class^='tooltipCaret_'],[data-popper-arrow],[data-floating-ui-arrow]) { color:var(--mt-tip-fill)!important; border-top-color:var(--mt-tip-fill)!important; fill:var(--mt-tip-fill)!important; }",
         ":is(#app-mount,body) :is(.tooltipPointer_3_v8qp,[class^='tooltipPointer_'],[class^='tooltipArrow_'],[class^='tooltipCaret_']) :is(path,polygon):not([fill=none]) { fill:var(--mt-tip-fill)!important; }"
     ].join("\n");
 }
 
+function indexRules(css) {
+    // Split the simple targets out of mixed lists. Preserve :is() specificity
+    // by repeating each class to match the longest class-only selector.
+    return css.replace(/#app-mount :is\(([\s.\w,>-]+)\)(:not\(:where\(button,\[role=button\],\[role=switch\],\.bd-button\)\))?(?=\s*\{)/g,
+        (original, items, tail = "") => {
+            const names = items.split(",").map(s => s.trim());
+            if (!names.every(s => /^(?:\.[\w-]+[\s>]*)+$/.test(s))) return original;
+            const weight = Math.max(...names.map(s => s.split(".").length - 1));
+            const complex = [], simple = [];
+            for (const name of names) {
+                if (/^\.[\w-]+$/.test(name)) simple.push(name.repeat(weight));
+                else complex.push(name);
+            }
+            if (complex.length) simple.push(":is(" + complex.join(",") + ")");
+            return simple.map(s => "#app-mount " + s + tail).join(",\n");
+        });
+}
 module.exports = class MusicThemeBlend {
     running = false;
     generation = 0;
     strength = DEFAULT_STRENGTH;
     status = "Waiting for a Spotify or YouTube Music listening activity.";
+
+    colours = new Map();
 
     start() {
         if (this.running) return;
@@ -493,6 +666,8 @@ module.exports = class MusicThemeBlend {
         for (const node of [document.documentElement, document.body, document.getElementById("app-mount")]) {
             if (node) this.themeObserver.observe(node, {attributeFilter: ["class", "style"], attributeOldValue: true});
         }
+        window.addEventListener("focus", this.onReturn);
+        document.addEventListener("visibilitychange", this.onReturn);
         const W = BdApi.Webpack;
         this.store = W.getStore?.("SelfPresenceStore");
         const dispatcher = W.getByKeys?.("_dispatch", "subscribe", "unsubscribe", {searchExports: true})
@@ -512,10 +687,18 @@ module.exports = class MusicThemeBlend {
 
     stop() {
         this.running = false;
+        window.removeEventListener("focus", this.onReturn);
+        document.removeEventListener("visibilitychange", this.onReturn);
+        clearTimeout(this.returnTimer);
+        this.checkPlayback = false;
+        this.colours.clear();
+        this.sampleCanvas = null;
         this.clearStyles();
         this.themeObserver?.disconnect();
         this.themeObserver = null;
         clearTimeout(this.themeTimer);
+        clearTimeout(this.endTimer);
+        this.endTimer = null;
         this.generation++;
         this.controller?.abort();
         this.controller = null;
@@ -533,6 +716,29 @@ module.exports = class MusicThemeBlend {
         this.storeListener = false;
         this.dispatcher = this.store = null;
     }
+
+    // Blur never suspends new tracks. Reconcile a possible playback gap and
+    // repair lost styles only when returning to the window.
+    onReturn = () => {
+        if (!this.running || document.hidden) return;
+        clearTimeout(this.returnTimer);
+        this.returnTimer = setTimeout(() => {
+            if (!this.running || document.hidden || !document.hasFocus()) return;
+            if (this.renderKey) {
+                const mount = document.getElementById("app-mount");
+                const style = mount && getComputedStyle(mount);
+                if (!this.liveStyle?.isConnected || !style?.getPropertyValue("--mt-live-h") ||
+                    !style.getPropertyValue("--mt-blend-tint") || !style.getPropertyValue("--mt-layout-ready")) {
+                    this.clearStyles();
+                    this.render(true);
+                }
+            }
+            if (this.checkPlayback || (!this.cover && !this.controller)) {
+                this.checkPlayback = false;
+                this.readPresence();
+            }
+        }, 60);
+    };
 
     readPresence = () => {
         if (!this.running) return;
@@ -554,18 +760,58 @@ module.exports = class MusicThemeBlend {
             if (urls.length) sources = urls;
         }
         if (!sources.length) {
+            // An empty presence during a focus change is inconclusive. Keep
+            // the current colour until playback can be checked on return.
+            if ((this.cover || this.controller) && (document.hidden || !document.hasFocus())) {
+                this.checkPlayback = true;
+                return;
+            }
+            // Some players briefly drop the listening activity between tracks.
+            // Keep the previous paint while waiting for the replacement event.
+            if (this.controller) {
+                this.generation++;
+                this.controller.abort();
+                this.controller = null;
+                this.current = null;
+            }
+            const status = found ? "Player detected, but Discord supplied no usable cover or video link."
+                : "Waiting for Spotify or YouTube Music.";
+            if (this.endTimer) return;
+            const finish = () => {
+                this.endTimer = null;
+                if (!this.running) return;
+                if (this.cover && (document.hidden || !document.hasFocus())) {
+                    this.checkPlayback = true;
+                    return;
+                }
+                this.current = this.cover = null;
+                this.retryAfter = 0;
+                this.setStatus(status);
+                if (!this.preview && this.renderKey) this.render();
+            };
+            if (this.renderKey && !this.preview) this.endTimer = setTimeout(finish, 450);
+            else if (this.current || this.cover || this.status !== status) finish();
+            return;
+        }
+        this.checkPlayback = false;
+        if (this.endTimer) {
+            clearTimeout(this.endTimer);
+            this.endTimer = null;
+        }
+        const key = JSON.stringify(sources);
+        if (key === this.current && (this.controller || (this.retryAfter ? Date.now() < this.retryAfter : this.cover))) return;
+        const cached = this.colours.get(sources[0]);
+        if (cached) {
             this.generation++;
             this.controller?.abort();
             this.controller = null;
-            this.current = this.cover = null;
+            this.current = key;
+            this.cover = cached;
             this.retryAfter = 0;
-            this.setStatus(found ? "Player detected, but Discord supplied no usable cover or video link."
-                : "Waiting for Spotify or YouTube Music.");
+            this.setStatus("Using the saved cover colour.");
             this.render();
             return;
         }
-        const key = JSON.stringify(sources);
-        if (key === this.current && (this.controller || this.cover || Date.now() < this.retryAfter)) return;
         this.loadCover(sources, key);
     };
 
@@ -573,7 +819,9 @@ module.exports = class MusicThemeBlend {
         const id = ++this.generation;
         this.controller?.abort();
         this.current = key;
-        this.cover = null;
+        // Keep the last working palette through failed reads and rapid skips.
+        // A genuine playback stop still clears the palette in onPresence.
+        let loaded = false;
         this.setStatus("Reading the artwork colour…");
         for (const url of sources) {
             const controller = this.controller = new AbortController();
@@ -593,14 +841,23 @@ module.exports = class MusicThemeBlend {
                 bitmap = await createImageBitmap(new Blob([bytes], {type}));
                 if (!this.running || id !== this.generation) return;
                 if (controller.signal.aborted) throw new Error("Timed out");
-                this.cover = this.vibrantColor(bitmap);
+                const rgb = this.vibrantColor(bitmap);
+                if (!rgb?.every(Number.isFinite) || Math.max(...rgb) <= 8) {
+                    throw new Error("Empty artwork sample");
+                }
+                this.cover = rgb;
+                loaded = true;
+                // Only cache immutable Spotify artwork and video-specific thumbnails.
+                if (this.cover && url === sources[0] && /^https:\/\/(i\.scdn\.co\/image|i\.ytimg\.com\/vi)\//.test(url)) {
+                    this.colours.set(url, this.cover);
+                    if (this.colours.size > 32) this.colours.delete(this.colours.keys().next().value);
+                }
                 this.retryAfter = 0;
                 this.setStatus(url.startsWith("https://i.ytimg.com/vi/") ?
                     "Using the video thumbnail colour." : "Using the current cover colour.");
                 break;
             } catch {
                 if (!this.running || id !== this.generation) return;
-                this.cover = null;
             } finally {
                 clearTimeout(timer);
                 bitmap?.close();
@@ -608,9 +865,10 @@ module.exports = class MusicThemeBlend {
             }
         }
         if (!this.running || id !== this.generation) return;
-        if (!this.cover) {
+        if (!loaded) {
             this.retryAfter = Date.now() + 30000;
-            this.setStatus("Couldn't read the artwork. Discord's own colours are active.");
+            this.setStatus(this.cover ? "Artwork unavailable. Keeping the last cover colour."
+                : "Artwork unavailable. Discord's own colours are active.");
         }
         this.render();
     }
@@ -618,7 +876,9 @@ module.exports = class MusicThemeBlend {
     clearStyles() {
         if (this.layoutLight !== undefined) BdApi.DOM.removeStyle(NAME);
         if (this.renderKey) BdApi.DOM.removeStyle(PALETTE);
-        this.renderKey = this.layoutLight = this.backdrop = this.backdropRGB = undefined;
+        this.liveStyle?.remove();
+        this.liveStyle = null;
+        this.renderKey = this.layoutLight = this.backdrop = undefined;
     }
 
     render(force = false) {
@@ -635,40 +895,56 @@ module.exports = class MusicThemeBlend {
         const light = document.documentElement.classList.contains("theme-light") ||
             Boolean(document.querySelector("body.theme-light, #app-mount.theme-light"));
         const alpha = this.strength;
-        const key = rgb.join(",") + ":" + alpha + ":" + light;
-        if (!force && this.renderKey === key) return;
+
         const [h,s,l] = this.rgbToHsl(...rgb);
         const hue = Math.round(h);
         const sat = Math.round(Math.min(82, s));
         const tone = Math.round(clamp(l * 0.65, 24, 39));
-        const colour = (hueOffset, level, opacity) =>
-            "hsl(" + (hue + hueOffset + 360) % 360 + " " + sat + "% " + level + "% / " + opacity + "%)";
-        const frame = colour(0, light ? 74 : tone, alpha);
-        const wash = "linear-gradient(155deg, " + colour(-12, light ? 79 : tone + 6, alpha) + ", " +
-            colour(12, light ? 70 : tone - 5, alpha) + ")";
+        const key = [hue, sat, light ? 0 : tone, alpha, light].join(":");
+        if (!force && this.renderKey === key) return;
+        // Keep the stylesheet and all selectors stable across track changes.
+        // Set only the three inputs to the existing colour expressions.
+        // Discord can replace the root's inline style on focus changes.
+        // Keep the palette independent of that attribute.
+        if (!this.liveStyle?.isConnected) {
+            this.liveStyle = document.createElement("style");
+            this.liveStyle.id = "MusicThemeBlend-live";
+            document.head.append(this.liveStyle);
+        }
+        this.liveStyle.textContent = ":root{--mt-live-h:" + hue + ";--mt-live-s:" + sat +
+            "%;--mt-live-l:" + tone + "%;}";
+        if (!force && this.renderKey && this.layoutLight === light && this.lastStrength === alpha) {
+            this.renderKey = key;
+            return;
+        }
+        this.lastStrength = alpha;
+        const colour = (offset, level, opacity) =>
+            "hsl(calc(var(--mt-live-h) + " + offset + ") var(--mt-live-s) " + (typeof level === "number" ? level + "%" : level) + " / " + opacity + "%)";
+        const frame = colour(0, light ? "74%" : "var(--mt-live-l)", alpha);
+        const wash = "linear-gradient(155deg, " + colour(-12, light ? "79%" : "calc(var(--mt-live-l) + 6%)", alpha) + ", " +
+            colour(12, light ? "70%" : "calc(var(--mt-live-l) - 5%)", alpha) + ")";
 
         // The selectors do not depend on the artwork. Install them once per
         // light/dark mode. Only the small palette changes between songs.
         const newLayout = this.layoutLight !== light;
         if (newLayout && this.layoutLight !== undefined) BdApi.DOM.removeStyle(NAME);
         if (this.renderKey) BdApi.DOM.removeStyle(PALETTE);
-        // Read the native gradient without our palette. Slider events can
-        // reuse the same backdrop, which references the new wash by variable.
-        if (force || newLayout || !this.backdrop || this.backdropRGB !== rgb) {
+        // Reuse the native backdrop on track and slider changes. The theme observer
+        // forces a fresh read when Discord changes its theme or background.
+        if (force || newLayout || !this.backdrop) {
             this.backdrop = backdropRules("var(--mt-paint-full)");
-            this.backdropRGB = rgb;
         }
         const panelAlpha = this.backdrop.hasGradient ? Math.round(alpha * 0.48 * 100) / 100 : alpha;
-        const tint = colour(0, light ? 73 : tone, panelAlpha);
+        const tint = colour(0, light ? "73%" : "var(--mt-live-l)", panelAlpha);
         const palette = [
             "#app-mount { --mt-blend-tint: " + tint + "; --mt-frame: " + frame + "; }",
-            "#app-mount { --mt-card-hs:" + hue + " " + sat + "%; --mt-card-strength:" + alpha + "%; }",
+            "#app-mount { --mt-card-hs:var(--mt-live-h) var(--mt-live-s); --mt-card-strength:" + alpha + "%; }",
             ...this.backdrop.rules, paletteCSS(wash, colour, light, alpha), leanPalette(colour, light, alpha)
         ];
         BdApi.DOM.addStyle(PALETTE, palette.join("\n"));
         this.renderKey = key;
         if (newLayout) {
-            BdApi.DOM.addStyle(NAME, leanLayoutCSS(light) + "\n" + componentDetailsCSS);
+            BdApi.DOM.addStyle(NAME, "#app-mount{--mt-layout-ready:1}\n" + indexRules(leanLayoutCSS(light) + "\n" + componentDetailsCSS));
             this.layoutLight = light;
         }
     }
@@ -735,14 +1011,14 @@ module.exports = class MusicThemeBlend {
     }
 
     // Colour clustering adapted from the supplied MusicTheme plugin.
-    vibrantColor(img, k = 4, maxIterations = 10, sampleSize = 5000) {
-        const canvas = document.createElement("canvas");
+    vibrantColor(img, k = 4, maxIterations = 5, sampleSize = 1024) {
+        const canvas = this.sampleCanvas ??= document.createElement("canvas");
 
         const scale = Math.min(1, Math.sqrt(sampleSize / (img.width * img.height)));
         canvas.width = Math.max(1, Math.floor(img.width * scale));
         canvas.height = Math.max(1, Math.floor(img.height * scale));
 
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", {willReadFrequently: true});
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -754,7 +1030,11 @@ module.exports = class MusicThemeBlend {
         let count = 0, fallback = 0;
         for (let i = 0; i < data.length; i += 4) {
             if (data[i + 3] < 125) continue;
-            const [, saturation, lightness] = this.rgbToHsl(data[i], data[i + 1], data[i + 2]);
+            const hi = Math.max(data[i], data[i + 1], data[i + 2]);
+            const lo = Math.min(data[i], data[i + 1], data[i + 2]);
+            const sum = hi + lo;
+            const lightness = sum * (50 / 255);
+            const saturation = hi === lo ? 0 : (hi - lo) * 100 / Math.min(sum, 510 - sum);
             const usable = saturation >= 25 && lightness >= 15 && lightness <= 85;
             // Keep grey samples only until the first usable colour arrives.
             if (!usable && count) continue;
@@ -768,7 +1048,7 @@ module.exports = class MusicThemeBlend {
         const centres = new Float64Array(k * 3);
         const sums = new Float64Array(k * 3);
         const sizes = new Uint32Array(k);
-        const assignments = new Uint32Array(count);
+        const assignments = new Uint8Array(count);
         for (let j = 0; j < k; j++) {
             const offset = pixels[Math.floor((j + 0.5) * count / k)];
             centres[j * 3] = data[offset];

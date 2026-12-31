@@ -1,4 +1,5 @@
 {
     "strength": 30,
-    "colourMode": "css"
+    "colourMode": "css",
+    "pauseAway": false
 }
