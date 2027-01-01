@@ -2,7 +2,7 @@
  * @name MusicThemeBlend
  * @author Ambralin & kaan (original), adapted for vilchu
  * @description Blends Spotify covers and YouTube Music artwork or video thumbnails into Discord. Lightweight CSS colouring with adjustable strength.
- * @version 1.5.31
+ * @version 1.5.33
  * @source https://github.com/Ambralin/MusicTheme_BD-Plugin/
  */
 
@@ -13,6 +13,8 @@ const PALETTE = NAME + "-palette";
 const EVENT = "SELF_PRESENCE_STORE_UPDATE";
 const DEFAULT_STRENGTH = 30;
 const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_CACHED_COLOURS = 64;
+const TEMP_COLOUR_TTL = 5 * 60 * 1000;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 // Only artwork hosts used by the supported players. Never load a URL from a
@@ -74,7 +76,7 @@ function videoId(a, image, links) {
         a.videoId, a.sync_id, a.syncId].find(valid);
 }
 
-function coverSources(a) {
+function coverSources(a, memo) {
     const type = Number(a?.type);
     if (type === 2 && a?.name === "Spotify") return [artwork(a)].filter(Boolean);
     if (![0, 2, 3].includes(type)) return null;
@@ -83,12 +85,40 @@ function coverSources(a) {
         String(a.application_id ?? a.applicationId) === "1143202598460076053" ||
         (/^youtube$/i.test(a.name || "") && links.some(s => /^https:\/\/music\.youtube\.com\//i.test(s)));
     if (!music) return null;
+    const playbackLinks = links || activityLinks(a);
+    // Ignore elapsed time and unrelated presence fields.
+    const signature = JSON.stringify([
+        a.name, String(a.application_id ?? ""), String(a.applicationId ?? ""),
+        typeof (a.assets?.large_image ?? a.assets?.largeImage) === "string"
+            ? (a.assets?.large_image ?? a.assets?.largeImage) : null,
+        ...[a.metadata?.video_id, a.metadata?.videoId, a.video_id,
+            a.videoId, a.sync_id, a.syncId].map(v => typeof v === "string" ? v : null),
+        playbackLinks
+    ]);
+    if (memo?.signature === signature) return memo.urls;
     const image = artwork(a);
-    const id = videoId(a, image, links || activityLinks(a));
+    const id = videoId(a, image, playbackLinks);
     const thumbnail = id && "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
     const logo = image && /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/app-assets\//i.test(image);
     // Keep normal album artwork first. Skip fixed application logos entirely.
-    return [...new Set([!logo && image, thumbnail].filter(Boolean))];
+    const urls = [...new Set([!logo && image, thumbnail].filter(Boolean))];
+    if (memo) Object.assign(memo, {signature, urls});
+    return urls;
+}
+
+// Inspect only three persistent roots and compare the final inline theme values.
+function themeSignature() {
+    return JSON.stringify([document.documentElement, document.body,
+        document.getElementById("app-mount")].map(node => {
+        if (!node) return null;
+        const classes = [...node.classList].filter(c =>
+            /^(?:theme-|custom-theme|system-theme)/.test(c)).sort();
+        const style = node.style;
+        const properties = Array.from(style).filter(name =>
+            /^(?:background(?:-image|-color)?|--[\w-]*(?:background|theme|gradient)[\w-]*)$/i.test(name)
+        ).sort().map(name => [name, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+        return [classes, properties];
+    }));
 }
 
 // Only main Discord surfaces. Avoid generic title, bar and container matches.
@@ -208,6 +238,8 @@ function leanPalette(colour, light, strength) {
 // Discord uses distinct classes for the card and the full-screen backdrop.
 // Keep these rules static across song changes, including in CSS-only mode.
 const componentDetailsCSS = [
+    // Collapsed sidebar Quest progress. Tint only the clipped artwork layer.
+    "#app-mount .postEnrollmentBackground_ZzrVHV:not(.postEnrollmentBackgroundExpanded_ZzrVHV)::after { content:''; position:absolute; inset:0; pointer-events:none; background:var(--mt-paint-soft); }",
     // The pinned forum toolbar sits over scrolling messages. Give both states a solid base.
     "#app-mount .container_HeWz1C, #app-mount .header_HeWz1C { background:var(--mt-paint-soft),var(--mt-tip-fill)!important; }",
     // Private-channel welcome. Keep Discord's role dot, border and hover tint.
@@ -645,30 +677,25 @@ module.exports = class MusicThemeBlend {
     status = "Waiting for a Spotify or YouTube Music listening activity.";
 
     colours = new Map();
+    sourceMemo = {};
 
     start() {
         if (this.running) return;
         this.running = true;
         const saved = BdApi.Data.load(NAME, "strength");
         this.strength = Number.isFinite(saved) ? clamp(saved, 0, 60) : DEFAULT_STRENGTH;
-        this.themeObserver = new MutationObserver(changes => {
+        this.themeObserver = new MutationObserver(() => {
             if (!this.running || !this.renderKey || !(this.preview || this.cover)) return;
-            const themeKey = cls => (cls || "").split(/\s+/).filter(c => /^(?:theme-|custom-theme|system-theme)/.test(c)).sort().join(" ");
-            changes = changes.filter(m => m.oldValue !== m.target.getAttribute(m.attributeName));
-            if (!changes.length) return;
-            const changed = changes.some(m => {
-                if (m.attributeName !== "style") return themeKey(m.oldValue) !== themeKey(m.target.className);
-                // Ignore unrelated inline changes such as modal scroll locks.
-                const background = value => (value || "").split(";").filter(rule =>
-                    /^\s*(?:background(?:-image|-color)?|--[\w-]*(?:background|theme|gradient)[\w-]*)\s*:/i.test(rule)).join(";");
-                return background(m.oldValue) !== background(m.target.getAttribute("style"));
-            });
-            if (!changed) return;
+            if (themeSignature() === this.themeFingerprint) return;
             clearTimeout(this.themeTimer);
-            this.themeTimer = setTimeout(() => this.render(true), 80);
+            this.themeTimer = setTimeout(() => {
+                this.themeTimer = null;
+                if (this.running && this.renderKey && themeSignature() !== this.themeFingerprint)
+                    this.render(true);
+            }, 80);
         });
         for (const node of [document.documentElement, document.body, document.getElementById("app-mount")]) {
-            if (node) this.themeObserver.observe(node, {attributeFilter: ["class", "style"], attributeOldValue: true});
+            if (node) this.themeObserver.observe(node, {attributeFilter: ["class", "style"]});
         }
         window.addEventListener("focus", this.onReturn);
         document.addEventListener("visibilitychange", this.onReturn);
@@ -696,6 +723,8 @@ module.exports = class MusicThemeBlend {
         clearTimeout(this.returnTimer);
         this.checkPlayback = false;
         this.colours.clear();
+        this.sourceMemo = {};
+        this.pendingCover = null;
         this.sampleCanvas = null;
         this.clearStyles();
         this.themeObserver?.disconnect();
@@ -737,7 +766,7 @@ module.exports = class MusicThemeBlend {
                     this.render(true);
                 }
             }
-            if (this.checkPlayback || (!this.cover && !this.controller)) {
+            if (this.checkPlayback || (!this.cover && !this.controller && !this.pendingCover)) {
                 this.checkPlayback = false;
                 this.readPresence();
             }
@@ -758,7 +787,7 @@ module.exports = class MusicThemeBlend {
         if (!this.running || !Array.isArray(event?.activities)) return;
         let sources = [], found = false;
         for (const activity of event.activities) {
-            const urls = coverSources(activity);
+            const urls = coverSources(activity, this.sourceMemo);
             if (urls === null) continue;
             found = true;
             if (urls.length) sources = urls;
@@ -766,12 +795,13 @@ module.exports = class MusicThemeBlend {
         if (!sources.length) {
             // An empty presence during a focus change is inconclusive. Keep
             // the current colour until playback can be checked on return.
-            if ((this.cover || this.controller) && (document.hidden || !document.hasFocus())) {
+            if ((this.cover || this.controller || this.pendingCover) && (document.hidden || !document.hasFocus())) {
                 this.checkPlayback = true;
                 return;
             }
             // Some players briefly drop the listening activity between tracks.
             // Keep the previous paint while waiting for the replacement event.
+            this.pendingCover = null;
             if (this.controller) {
                 this.generation++;
                 this.controller.abort();
@@ -803,9 +833,11 @@ module.exports = class MusicThemeBlend {
             this.endTimer = null;
         }
         const key = JSON.stringify(sources);
-        if (key === this.current && (this.controller || (this.retryAfter ? Date.now() < this.retryAfter : this.cover))) return;
-        const cached = this.colours.get(sources[0]);
+        if (this.pendingCover?.key === key ||
+            (!this.pendingCover && key === this.current && (this.controller || (this.retryAfter ? Date.now() < this.retryAfter : this.cover)))) return;
+        const cached = this.cachedColour(sources[0]);
         if (cached) {
+            this.pendingCover = null;
             this.generation++;
             this.controller?.abort();
             this.controller = null;
@@ -816,8 +848,39 @@ module.exports = class MusicThemeBlend {
             this.render();
             return;
         }
-        this.loadCover(sources, key);
+        // Start only the latest request in a presence dispatch burst.
+        // No delay or focus-based pause.
+        const pending = this.pendingCover;
+        this.pendingCover = {sources, key};
+        if (this.controller) {
+            this.generation++;
+            this.controller.abort();
+            this.controller = null;
+            this.current = null;
+        }
+        if (!pending) queueMicrotask(() => {
+            const latest = this.pendingCover;
+            this.pendingCover = null;
+            if (this.running && latest) this.loadCover(latest.sources, latest.key);
+        });
     };
+
+    cachedColour(url) {
+        const entry = this.colours.get(url);
+        if (!entry) return null;
+        this.colours.delete(url);
+        if (entry.expires <= Date.now()) return null;
+        this.colours.set(url, entry);
+        return entry.rgb;
+    }
+
+    rememberColour(url, rgb) {
+        const immutable = /^https:\/\/(i\.scdn\.co\/image|i\.ytimg\.com\/vi)\//.test(url);
+        this.colours.delete(url);
+        this.colours.set(url, {rgb, expires: immutable ? Infinity : Date.now() + TEMP_COLOUR_TTL});
+        if (this.colours.size > MAX_CACHED_COLOURS)
+            this.colours.delete(this.colours.keys().next().value);
+    }
 
     async loadCover(sources, key) {
         const id = ++this.generation;
@@ -828,6 +891,14 @@ module.exports = class MusicThemeBlend {
         let loaded = false;
         this.setStatus("Reading the artwork colour…");
         for (const url of sources) {
+            const cached = this.cachedColour(url);
+            if (cached) {
+                this.cover = cached;
+                loaded = true;
+                this.retryAfter = 0;
+                this.setStatus("Using the saved cover colour.");
+                break;
+            }
             const controller = this.controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), sources.length > 1 ? 6000 : 12000);
             let bitmap;
@@ -851,11 +922,9 @@ module.exports = class MusicThemeBlend {
                 }
                 this.cover = rgb;
                 loaded = true;
-                // Only cache immutable Spotify artwork and video-specific thumbnails.
-                if (this.cover && url === sources[0] && /^https:\/\/(i\.scdn\.co\/image|i\.ytimg\.com\/vi)\//.test(url)) {
-                    this.colours.set(url, this.cover);
-                    if (this.colours.size > 32) this.colours.delete(this.colours.keys().next().value);
-                }
+                // Cache the exact successful URL, even a fallback thumbnail.
+                // Mutable URLs expire quickly; preference order is unchanged.
+                this.rememberColour(url, rgb);
                 this.retryAfter = 0;
                 this.setStatus(url.startsWith("https://i.ytimg.com/vi/") ?
                     "Using the video thumbnail colour." : "Using the current cover colour.");
@@ -883,6 +952,30 @@ module.exports = class MusicThemeBlend {
         this.liveStyle?.remove();
         this.liveStyle = null;
         this.renderKey = this.layoutLight = this.backdrop = undefined;
+        this.themeFingerprint = undefined;
+    }
+
+    writeLivePalette(hue, sat, tone) {
+        const values = {"--mt-live-h": String(hue), "--mt-live-s": sat + "%", "--mt-live-l": tone + "%"};
+        const declarations = Object.entries(values).map(([name,value]) => name + ":" + value + ";").join("");
+        if (!this.liveStyle?.isConnected) {
+            this.liveStyle = document.createElement("style");
+            this.liveStyle.id = "MusicThemeBlend-live";
+            this.liveStyle.textContent = ":root{}";
+            document.head.append(this.liveStyle);
+        }
+        // Keep the stylesheet and its rule alive. A single CSSOM declaration
+        // update avoids replacing the stylesheet or writing root inline styles.
+        try {
+            const rule = this.liveStyle.sheet?.cssRules[0];
+            if (rule?.selectorText === ":root") {
+                if (Object.entries(values).some(([name,value]) => rule.style.getPropertyValue(name) !== value))
+                    rule.style.cssText = declarations;
+                return;
+            }
+        } catch { /* CSSOM may be unavailable in some clients. */ }
+        const text = ":root{" + declarations + "}";
+        if (this.liveStyle.textContent !== text) this.liveStyle.textContent = text;
     }
 
     render(force = false) {
@@ -910,13 +1003,7 @@ module.exports = class MusicThemeBlend {
         // Set only the three inputs to the existing colour expressions.
         // Discord can replace the root's inline style on focus changes.
         // Keep the palette independent of that attribute.
-        if (!this.liveStyle?.isConnected) {
-            this.liveStyle = document.createElement("style");
-            this.liveStyle.id = "MusicThemeBlend-live";
-            document.head.append(this.liveStyle);
-        }
-        this.liveStyle.textContent = ":root{--mt-live-h:" + hue + ";--mt-live-s:" + sat +
-            "%;--mt-live-l:" + tone + "%;}";
+        this.writeLivePalette(hue, sat, tone);
         if (!force && this.renderKey && this.layoutLight === light && this.lastStrength === alpha) {
             this.renderKey = key;
             return;
@@ -951,6 +1038,7 @@ module.exports = class MusicThemeBlend {
             BdApi.DOM.addStyle(NAME, "#app-mount{--mt-layout-ready:1}\n" + indexRules(leanLayoutCSS(light) + "\n" + componentDetailsCSS));
             this.layoutLight = light;
         }
+        this.themeFingerprint = themeSignature();
     }
 
     setStatus(text) {
@@ -1019,10 +1107,13 @@ module.exports = class MusicThemeBlend {
         const canvas = this.sampleCanvas ??= document.createElement("canvas");
 
         const scale = Math.min(1, Math.sqrt(sampleSize / (img.width * img.height)));
-        canvas.width = Math.max(1, Math.floor(img.width * scale));
-        canvas.height = Math.max(1, Math.floor(img.height * scale));
+        const width = Math.max(1, Math.floor(img.width * scale));
+        const height = Math.max(1, Math.floor(img.height * scale));
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
 
         const ctx = canvas.getContext("2d", {willReadFrequently: true});
+        ctx.clearRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
